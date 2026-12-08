@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { operation } from "../api/operation.js";
 import { z } from "zod";
 import { normalizeCurrentUser, normalizeTeams } from "../domain/public-responses.js";
 import { handleTool, ok } from "../envelope.js";
@@ -9,6 +10,7 @@ import {
   toolEnvelopeWithDataSchema,
 } from "../tool-metadata.js";
 
+const profile = operation("/api/me");
 const currentUserSchema = z.object({
   public_id: z.string().optional().describe("Public identifier for the connected Bugfender user."),
   name: z.string().optional().describe("Display name of the connected user."),
@@ -32,12 +34,12 @@ export function registerAuthTools(server: McpServer, context: ServerContext): vo
     {
       title: "Get Current Bugfender User",
       description: "Returns the connected user's public identity and team memberships.",
-      inputSchema: {},
+      inputSchema: z.strictObject(profile.fields),
       outputSchema: toolEnvelopeWithDataSchema(currentUserSchema),
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    () => handleTool(context, async () => ok(normalizeCurrentUser(await context.client.get("/me")))),
+    query => handleTool(context, async () => ok(normalizeCurrentUser(await context.client.getJson(profile.route, {}, query)))),
   );
 
   server.registerTool(
@@ -45,15 +47,16 @@ export function registerAuthTools(server: McpServer, context: ServerContext): vo
     {
       title: "List Bugfender Teams",
       description: "Lists accessible teams with the connected user's role and visible app count.",
-      inputSchema: {},
+      inputSchema: z.strictObject(profile.fields),
       outputSchema: toolEnvelopeWithDataSchema(z.array(teamSchema)),
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    () =>
+    query =>
       handleTool(context, async () => {
-        const me = await context.client.get<{ id?: unknown; teams?: unknown[] }>("/me");
-        return ok(normalizeTeams(me.teams ?? [], me.id));
+        const me = await context.client.getJson(profile.route, {}, query);
+        const apps = await context.client.getJson("/api/apps", {}, {});
+        return ok(normalizeTeams(me.teams ?? [], apps));
       }),
   );
 }

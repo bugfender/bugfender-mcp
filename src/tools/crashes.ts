@@ -1,10 +1,17 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { operation } from "../api/operation.js";
 import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { issueStatsQuery, issueTypes } from "./issues.js";
 import { MAX_PAGE_SIZE } from "../constants.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
 import { normalizeEndDate, normalizeStartDate } from "../utils/date.js";
+
+const summary = operation("/api/app/{app_id}/issues-aggregation/summary");
+const stats = operation("/api/app/{app_id}/issues-aggregation/stats");
+const deviceStats = operation("/api/app/{app_id}/issues-aggregation/device-stats");
+const affected = operation("/api/app/{app_id}/issues-aggregation/{hash}/devices");
 
 export function registerCrashTools(server: McpServer, context: ServerContext): void {
   server.registerTool(
@@ -12,33 +19,29 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     {
       title: "List Crash Groups",
       description: "Lists crash groups for an app and date range. Use list_issues when status filtering is required.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        limit: z.number().int().positive().optional().default(20).describe("Maximum crash groups to return; defaults to 20."),
-        date_range_start: z.string().optional().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-      },
+      inputSchema: z.strictObject({
+        app_id: summary.fields.app_id,
+        limit: summary.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive").default(20),
+        date_range_start: summary.fields.date_range_start,
+        date_range_end: summary.fields.date_range_end.optional(),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
     ({ app_id, limit = 20, date_range_start, date_range_end }) =>
       handleTool(context, async () => {
-        const result = await context.client.get<{
-          data?: unknown[];
-        }>(`/app/${app_id}/issues-aggregation/summary`, {
-          issue_type: "1",
+        const result = await context.client.getJson(summary.route, { app_id }, {
+          issue_type: issueTypes.value("crash"),
           date_range_start: normalizeStartDate(date_range_start),
           date_range_end: normalizeEndDate(date_range_end),
           page_size: typeof limit === "number" ? Math.min(limit, MAX_PAGE_SIZE) : MAX_PAGE_SIZE,
         });
         const crashes = (result.data ?? []).map((crash) => {
-          if (typeof crash !== "object" || crash === null) return crash;
-          const c = crash as Record<string, unknown>;
-          if (typeof c.body === "string" && c.body.length > 300) {
-            return { ...c, body: c.body.slice(0, 300) + "… (truncated, use get_crash_details for full stack trace)" };
+          if (typeof crash.body === "string" && crash.body.length > 300) {
+            return { ...crash, body: crash.body.slice(0, 300) + "… (truncated, use get_crash_details for full stack trace)" };
           }
-          return c;
+          return crash;
         });
         return ok(typeof limit === "number" ? crashes.slice(0, limit) : crashes);
       }),
@@ -49,13 +52,13 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     {
       title: "Get Crash Statistics",
       description: "Returns aggregate crash statistics for an app, date range, and optional crash filters.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        date_range_start: z.string().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-        title: z.string().optional().describe("Filter by crash title text."),
-        hash: z.string().optional().describe("Filter by crash group hash."),
-      },
+      inputSchema: z.strictObject({
+        app_id: stats.fields.app_id,
+        date_range_start: stats.fields.date_range_start,
+        date_range_end: stats.fields.date_range_end.optional(),
+        title: stats.fields.title,
+        hash: stats.fields.hash,
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -63,13 +66,10 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     ({ app_id, date_range_start, date_range_end, title, hash }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/stats`, {
-            issue_type: "1",
-            date_range_start: normalizeStartDate(date_range_start),
-            date_range_end: normalizeEndDate(date_range_end),
-            title,
-            hash,
-          }),
+          await context.client.getJson(stats.route, { app_id }, issueStatsQuery({
+            type: "crash", query: title, hash, date_range_start,
+            date_range_end: date_range_end ?? new Date().toISOString(),
+          })),
         ),
       ),
   );
@@ -79,13 +79,13 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     {
       title: "Get Crash Device Statistics",
       description: "Returns device-model and operating-system statistics for matching crash groups.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        date_range_start: z.string().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-        title: z.string().optional().describe("Filter by crash title text."),
-        hash: z.string().optional().describe("Filter by crash group hash."),
-      },
+      inputSchema: z.strictObject({
+        app_id: deviceStats.fields.app_id,
+        date_range_start: deviceStats.fields.date_range_start,
+        date_range_end: deviceStats.fields.date_range_end.optional(),
+        title: deviceStats.fields.title,
+        hash: deviceStats.fields.hash,
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -93,13 +93,10 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     ({ app_id, date_range_start, date_range_end, title, hash }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/device-stats`, {
-            issue_type: "1",
-            date_range_start: normalizeStartDate(date_range_start),
-            date_range_end: normalizeEndDate(date_range_end),
-            title,
-            hash,
-          }),
+          await context.client.getJson(deviceStats.route, { app_id }, issueStatsQuery({
+            type: "crash", query: title, hash, date_range_start,
+            date_range_end: date_range_end ?? new Date().toISOString(),
+          })),
         ),
       ),
   );
@@ -107,20 +104,20 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
   server.registerTool("get_crash_details", {
     title: "Get Crash Details",
     description: "Returns full details and affected-device samples for a specific crash group.",
-    inputSchema: {
-      app_id: z.string().describe("Public app ID returned by list_apps."),
-      hash: z.string().describe("Crash group hash returned by get_crashes or list_issues."),
-      device_page_size: z.number().int().positive().optional().default(25).describe("Maximum affected-device samples to return; defaults to 25 and is capped at 100."),
-      device_page: z.number().int().positive().optional().default(1).describe("One-based affected-device result page; defaults to 1."),
-    },
+    inputSchema: z.strictObject({
+      app_id: affected.fields.app_id,
+      hash: affected.fields.hash,
+      device_page_size: affected.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive").default(25),
+      device_page: affected.fields.page.refine(n => n === undefined || n > 0, "Must be positive").default(1),
+    }),
     outputSchema: toolEnvelopeSchema,
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
   }, ({ app_id, hash, device_page_size = 25, device_page = 1 }) =>
     handleTool(context, async () => {
       const [details, devices] = await Promise.all([
-        context.client.get(`/app/${app_id}/issues-aggregation/${hash}`),
-        context.client.get(`/app/${app_id}/issues-aggregation/${hash}/devices`, {
+        context.client.getJson("/api/app/{app_id}/issues-aggregation/{hash}", { app_id, hash }, {}),
+        context.client.getJson(affected.route, { app_id, hash }, {
           page_size: Math.min(device_page_size, 100),
           page: device_page,
         }),

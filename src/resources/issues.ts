@@ -8,7 +8,7 @@ export function registerIssueResource(server: McpServer, context: ServerContext)
     async (uri, variables) => {
       const appId = String(variables.app_id);
       const issueId = String(variables.issue_id);
-      const issue = await context.client.get(`/app/${appId}/issues-aggregation/${issueId}`);
+      const issue = await context.client.getJson("/api/app/{app_id}/issues-aggregation/{hash}", { app_id: appId, hash: issueId }, {});
 
       return {
         contents: [

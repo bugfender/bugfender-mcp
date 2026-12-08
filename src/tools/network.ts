@@ -1,9 +1,14 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { operation } from "../api/operation.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
+import { searchToken } from "../utils/http.js";
 import { normalizeEndDate, normalizeStartDate } from "../utils/date.js";
+
+const aggregates = operation("/api/app/{id}/network/aggregates");
+const details = operation("/api/app/{id}/network/details");
 
 function clampSamplePageSize(value?: number): number | undefined {
   if (typeof value !== "number") {
@@ -21,25 +26,21 @@ export function registerNetworkTools(server: McpServer, context: ServerContext):
     {
       title: "Get Network Request Aggregates",
       description: "Returns aggregated network request performance and failure data for a Bugfender app.",
-      inputSchema: {
-        app_id: z.string().describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-        date_range_start: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T00:00:00Z)."),
-        date_range_end: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)."),
-        device_udid: z.string().optional().describe("Filter network requests to a specific device UDID."),
-        app_version: z.string().optional().describe("Filter by app version string."),
-        os: z.string().optional().describe("Filter by operating system name (e.g. iOS, Android)."),
-        os_version: z.string().optional().describe("Filter by operating system version."),
-        domain_search: z.string().optional().describe("Filter by domain text. Partial matches are supported."),
-      },
+      inputSchema: z.strictObject({
+        ...aggregates.fields,
+        device_udid: details.fields.device_udid, app_version: details.fields.app_version,
+        os: details.fields.os, os_version: details.fields.os_version,
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    ({ app_id, date_range_start, date_range_end, ...filters }) =>
+    ({ app_id, date_range_start, date_range_end, device_udid, app_version, os, os_version, query, ...filters }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/network/aggregates`, {
+          await context.client.getJson(aggregates.route, { id: app_id }, {
             ...filters,
+            query: [query, ...Object.entries({ device_udid, app_version, os, os_version }).flatMap(([k, v]) => v ? [searchToken(k, v)] : [])].filter(Boolean).join(" "),
             date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),
           }),
@@ -52,19 +53,10 @@ export function registerNetworkTools(server: McpServer, context: ServerContext):
     {
       title: "Get Network Request Details",
       description: "Returns metrics and request samples for a domain and endpoint observed by a Bugfender app.",
-      inputSchema: {
-        app_id: z.string().describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-        domain: z.string().describe("Domain to inspect (e.g. api.example.com)."),
-        endpoint: z.string().optional().describe("Endpoint path to inspect. Defaults to '/' when omitted."),
-        date_range_start: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T00:00:00Z)."),
-        date_range_end: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)."),
-        device_udid: z.string().optional().describe("Filter network requests to a specific device UDID."),
-        app_version: z.string().optional().describe("Filter by app version string."),
-        os: z.string().optional().describe("Filter by operating system name (e.g. iOS, Android)."),
-        os_version: z.string().optional().describe("Filter by operating system version."),
-        sample_page: z.number().int().positive().optional().describe("1-based page number for sample requests."),
-        sample_page_size: z.number().int().positive().optional().describe("Page size for sample requests. Max 100."),
-      },
+      inputSchema: z.strictObject({ ...details.fields,
+        sample_page: details.fields.sample_page.refine(n => n === undefined || n > 0),
+        sample_page_size: details.fields.sample_page_size.refine(n => n === undefined || n > 0),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -72,7 +64,7 @@ export function registerNetworkTools(server: McpServer, context: ServerContext):
     ({ app_id, date_range_start, date_range_end, sample_page_size, ...filters }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/network/details`, {
+          await context.client.getJson(details.route, { id: app_id }, {
             ...filters,
             date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),

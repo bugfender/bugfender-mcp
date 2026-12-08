@@ -48,10 +48,12 @@
     "test": "vitest run",
     "test:claude": "vitest run src/__tests__/claude-conformance.test.ts src/__tests__/http-server.test.ts src/__tests__/envelope.test.ts",
     "test:stdio": "node scripts/stdio-smoke.mjs",
-    "check": "tsc --noEmit -p tsconfig.json",
-    "release:check": "pnpm check && pnpm build && pnpm pack --pack-destination /tmp",
+    "check": "node scripts/check-contract.mjs",
+    "contract:check": "node scripts/check-contract.mjs",
+    "contract:production": "bash scripts/check-production-contract.sh",
+    "release:check": "pnpm contract:production && pnpm check && pnpm build && pnpm pack --pack-destination /tmp",
     "release": "release-it",
-    "prepublishOnly": "pnpm check && pnpm build"
+    "prepublishOnly": "pnpm contract:production && pnpm check && pnpm build"
   },
   "publishConfig": {
     "access": "public"

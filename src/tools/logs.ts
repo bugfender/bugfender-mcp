@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { operation } from "../api/operation.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
@@ -9,25 +10,16 @@ import { clampPageSize } from "../utils/pagination.js";
 const DEFAULT_LOG_PAGE_SIZE = 25;
 const MAX_LOG_PAGE_SIZE = 100;
 
-export const searchLogsSchema = {
-  app_id: z
-    .string()
-    .describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-  text: z.string().optional().describe("Full-text search across log messages."),
-  device_udid: z.string().optional().describe("Filter to a specific device by its UDID from search_devices."),
-  date_range_start: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T00:00:00Z). Date-only strings like 2026-04-28 are also accepted."),
-  date_range_end: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z). Date-only strings like 2026-04-28 are also accepted."),
-  page_size: z.number().int().positive().optional().describe("Number of log entries per page. Defaults to 25 and is capped at 100."),
-  cursor: z.string().optional().describe("Pagination cursor from pagination.next in a previous response."),
-  level: z
-    .number()
-    .int()
-    .optional()
-    .describe("Filter by log level. 0=Debug, 1=Warning, 2=Error, 3=Trace, 4=Info, 5=Fatal"),
-  tags: z.array(z.string()).optional().describe("Filter by log tags (e.g. [\"ERROR\", \"NETWORK\"]). Tags are user-defined string labels."),
-  app_version: z.number().int().optional().describe("Filter by app version ID (integer). Get version IDs from list_app_versions."),
-};
+const logs = operation("/api/app/{id}/logs/paginated");
+const count = operation("/api/app/{id}/logs/count");
+const countDevices = operation("/api/app/{id}/logs/count-devices");
 
+// MCP additionally accepts plain dates and converts them to UTC day boundaries.
+const day = z.iso.date();
+const dates = {
+  date_range_start: logs.fields.date_range_start.or(day).describe("Inclusive start, as an RFC3339 timestamp or UTC date."),
+  date_range_end: logs.fields.date_range_end.or(day).describe("Inclusive end, as an RFC3339 timestamp or UTC date."),
+};
 export function registerLogTools(
   server: McpServer,
   context: ServerContext,
@@ -35,7 +27,7 @@ export function registerLogTools(
   server.registerTool("search_logs", {
     title: "Search Bugfender Logs",
     description: "Searches an app's remote logs by text, device, time, severity, tags, or app version.",
-    inputSchema: searchLogsSchema,
+    inputSchema: z.strictObject({ ...logs.fields, ...dates }),
     outputSchema: toolEnvelopeSchema,
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
@@ -48,13 +40,7 @@ export function registerLogTools(
         page_size,
         ...filters
       } = args;
-      const result = await context.client.get<{
-        data?: unknown[];
-        previous?: string;
-        next?: string;
-        last?: string;
-        query_id?: string;
-      }>(`/app/${app_id}/logs/paginated`, {
+      const result = await context.client.getJson(logs.route, { id: app_id }, {
         ...filters,
         page_size: Math.min(clampPageSize(page_size ?? DEFAULT_LOG_PAGE_SIZE), MAX_LOG_PAGE_SIZE),
         date_range_start: normalizeStartDate(date_range_start),
@@ -65,7 +51,6 @@ export function registerLogTools(
         previous: result.previous,
         next: result.next,
         last: result.last,
-        query_id: result.query_id,
       });
     }),
   );
@@ -75,16 +60,11 @@ export function registerLogTools(
     {
       title: "Count Bugfender Logs",
       description: "Counts an app's logs matching text, device, time, severity, tags, or app-version filters.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        text: z.string().optional().describe("Full-text search across log messages."),
-        device_udid: z.string().optional().describe("Filter to a specific device by its UDID."),
-        date_range_start: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T00:00:00Z)."),
-        date_range_end: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)."),
-        level: z.number().int().optional().describe("Filter by log level. 0=Debug, 1=Warning, 2=Error, 3=Trace, 4=Info, 5=Fatal"),
-        tags: z.array(z.string()).optional().describe("Filter by log tags (e.g. [\"ERROR\", \"NETWORK\"])."),
-        app_version: z.number().int().optional().describe("Filter by app version ID from list_app_versions."),
-      },
+      // The count handler does not implement every filter declared by the shared log query DTO.
+      inputSchema: z.strictObject({
+        app_id: count.fields.app_id, text: count.fields.text, device_udid: count.fields.device_udid,
+        ...dates, level: count.fields.level, tags: count.fields.tags, app_version: count.fields.app_version,
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -93,7 +73,7 @@ export function registerLogTools(
       handleTool(context, async () => {
         const { app_id, date_range_start, date_range_end, ...filters } = args;
         return ok(
-          await context.client.get(`/app/${app_id}/logs/count`, {
+          await context.client.getJson(count.route, { id: app_id }, {
             ...filters,
             date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),
@@ -107,12 +87,7 @@ export function registerLogTools(
     {
       title: "Count Devices with Matching Logs",
       description: "Counts distinct devices whose logs contain text during an optional date range.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        text: z.string().describe("Text that must appear in a device's logs."),
-        date_range_start: z.string().optional().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-      },
+      inputSchema: z.strictObject({ app_id: countDevices.fields.app_id, text: countDevices.fields.text.nonoptional(), ...dates }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -121,7 +96,7 @@ export function registerLogTools(
       handleTool(context, async () => {
         const { app_id, date_range_start, date_range_end, ...filters } = args;
         return ok(
-          await context.client.get(`/app/${app_id}/logs/count-devices`, {
+          await context.client.getJson(countDevices.route, { id: app_id }, {
             ...filters,
             date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),

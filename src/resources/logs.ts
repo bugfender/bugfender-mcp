@@ -8,7 +8,7 @@ export function registerLogResource(server: McpServer, context: ServerContext): 
     "app-logs",
     new ResourceTemplate("bugfender://app/{app_id}/logs?date_range_start={date_range_start}&date_range_end={date_range_end}", { list: undefined }),
     async (uri, variables) => {
-      const logs = await context.client.get(`/app/${String(variables.app_id)}/logs/paginated`, {
+      const logs = await context.client.getJson("/api/app/{id}/logs/paginated", { id: String(variables.app_id) }, {
         date_range_start: normalizeStartDate(String(variables.date_range_start)),
         date_range_end: normalizeEndDate(String(variables.date_range_end)),
         page_size: DEFAULT_PAGE_SIZE,

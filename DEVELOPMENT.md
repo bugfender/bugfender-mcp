@@ -83,7 +83,8 @@ LICENSE               Apache-2.0 license
 
 ## Development Notes
 
-- `src/` is the source of truth.
+- Bind a tool to its approved backend operation with `operation(route)`. Use its `fields` for MCP validation and discovery and forward the validated parameters using `context.client.getJson`. Simple reads expose backend filters automatically; specialized tools select fields or adapt public aliases. Define only MCP-specific behavior locally, not a second API field schema. There are no raw get/post/put methods. Use the typed status mutation for writes. `pnpm check` also rejects direct fetch and unreviewed transport imports outside the HTTP client. The public checkout type-checks without credentials.
+- To refresh that subset with sibling checkouts, run `make -C ../remote-logger-web/bugfender-web mcp-contract`, then copy `mcp-contract/openapi.json` and `mcp-contract/types.gen.ts` from that backend directory to `src/api/backend.openapi.json` and `src/api/backend.gen.ts` respectively. Review both diffs. Never copy the full dashboard contract into this repo.
 - companion skills are maintained in `bugfender/bugfender-skills`.
 - `dist/` is generated and should not be committed.
 - `node_modules/` should not be committed.

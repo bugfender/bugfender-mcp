@@ -1,53 +1,26 @@
-type JsonRecord = Record<string, unknown>;
+import type { ApiResponse } from "../client.js";
 
-function record(value: unknown): JsonRecord | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as JsonRecord
-    : undefined;
+type Profile = ApiResponse<"/api/me">;
+type Membership = Pick<Profile["teams"][number], "id" | "name" | "current_user_role" | "is_team_active">;
+type AppListItem = ApiResponse<"/api/app/">[number];
+type Summary = ApiResponse<"/api/app/{id}/daily-summary">;
+
+function copyDefined<T extends object>(source: T, keys: readonly (keyof T)[]) {
+  return Object.fromEntries(keys.flatMap(key => source[key] === undefined ? [] : [[key, source[key]]]));
 }
 
-function records(value: unknown): JsonRecord[] {
-  return Array.isArray(value)
-    ? value.map(record).filter((item): item is JsonRecord => item !== undefined)
-    : [];
+function identity(team: Pick<Membership, "name" | "current_user_role">) {
+  return { name: team.name, ...(team.current_user_role && team.current_user_role !== "none" ? { role: team.current_user_role } : {}) };
 }
 
-function copyDefined(source: JsonRecord, keys: readonly string[]): JsonRecord {
-  return Object.fromEntries(keys.flatMap((key) => source[key] === undefined ? [] : [[key, source[key]]]));
+export function normalizeCurrentUser<T extends Pick<Profile, "public_id" | "name" | "email"> & { teams: readonly Membership[] }>(user: T) {
+  return { ...copyDefined(user, ["public_id", "name", "email"]), teams: (user.teams ?? []).map(identity) };
 }
 
-function membershipRole(team: JsonRecord, userID: unknown): unknown {
-  const role = records(team.users).find((candidate) => candidate.id === userID)?.role;
-  return role === "none" ? undefined : role;
-}
-
-export function normalizeCurrentUser(value: unknown): JsonRecord {
-  const user = record(value) ?? {};
-  const userID = user.id;
-  const teams = records(user.teams).map((team) => {
-    const role = membershipRole(team, userID);
-    return {
-      ...copyDefined(team, ["name"]),
-      ...(role === undefined ? {} : { role }),
-    };
-  });
-
-  return {
-    ...copyDefined(user, ["public_id", "name", "email"]),
-    teams,
-  };
-}
-
-export function normalizeTeams(value: unknown, userID: unknown): JsonRecord[] {
-  return records(value).map((team) => {
-    const role = membershipRole(team, userID);
-    return {
-      ...copyDefined(team, ["name"]),
-      ...(role === undefined ? {} : { role }),
-      ...(typeof team.is_team_active === "boolean" ? { active: team.is_team_active } : {}),
-      app_count: records(team.apps).length,
-    };
-  });
+export function normalizeTeams<T extends Membership>(teams: readonly T[], apps: readonly Pick<ApiResponse<"/api/apps">[number], "team_id">[]) {
+  const counts = new Map<number, number>();
+  for (const { team_id } of apps) counts.set(team_id, (counts.get(team_id) ?? 0) + 1);
+  return teams.map(team => ({ ...identity(team), active: team.is_team_active, app_count: counts.get(team.id) ?? 0 }));
 }
 
 const appStatsFields = [
@@ -74,23 +47,23 @@ const platforms: Record<number, string> = {
   5: "flutter",
 };
 
-export function normalizeApp(value: unknown): JsonRecord {
-  const app = record(value) ?? {};
-  const team = record(app.team);
-  const stats = record(app.stats);
-
-  return {
+export function normalizeApps<T extends AppListItem>(value: readonly T[]) {
+  return value.map(app => ({
     ...copyDefined(app, ["public_app_id", "name"]),
-    ...(typeof app.operating_system === "number"
-      ? { platform: platforms[app.operating_system] ?? "unknown" }
-      : {}),
-    ...(team?.name === undefined ? {} : { team_name: team.name }),
-    ...(stats ? { stats: copyDefined(stats, appStatsFields) } : {}),
-  };
+    ...(typeof app.operating_system === "number" ? { platform: platforms[app.operating_system] ?? "unknown" } : {}),
+    ...(app.team?.name === undefined ? {} : { team_name: app.team.name }),
+    ...(app.stats ? { stats: copyDefined(app.stats, appStatsFields) } : {}),
+  }));
 }
 
-export function normalizeApps(value: unknown): JsonRecord[] {
-  return records(value).map(normalizeApp);
+export function publicAppDetails(app: ApiResponse<"/api/app/{id}">) {
+  // New backend fields are private by default; never forward storage settings or upload tokens.
+  return copyDefined(app, [
+    "public_app_id", "name", "operating_system", "has_devices", "data_collection_enabled", "debug_mode",
+    "device_name_format", "device_name_hidden", "date_format", "time_zone", "languages", "os_names", "os_versions",
+    "versions", "github_active", "needs_android_sdk_update", "needs_ios_sdk_update", "needs_web_sdk_update",
+    "display_options", "log_viewer_display_options",
+  ]);
 }
 
 const diagnosticTextLimit = 240;
@@ -112,17 +85,20 @@ export function sanitizeDiagnosticText(value: unknown): string {
     : `${sanitized.slice(0, diagnosticTextLimit - 1)}…`;
 }
 
-export function normalizeAppSummary(value: unknown): JsonRecord {
-  const summary = record(value) ?? {};
-  const normalizeItems = (items: unknown): JsonRecord[] => records(items).map((item) => ({
-    ...copyDefined(item, ["Count"]),
-    ...(item.Title === undefined ? {} : { Title: sanitizeDiagnosticText(item.Title) }),
+export function normalizeAppSummary<T extends Summary>(summary: T) {
+  const items = (value: Summary["TopIssues"]) => (value ?? []).map(item => ({
+    Title: sanitizeDiagnosticText(item.Title), Count: item.Count,
   }));
-
   return {
-    ...copyDefined(summary, ["App", "ActiveDevices", "Crashes", "Feedback", "Issues", "Logs", "Sessions"]),
-    TopCrashes: normalizeItems(summary.TopCrashes),
-    TopFeedback: normalizeItems(summary.TopFeedback),
-    TopIssues: normalizeItems(summary.TopIssues),
+    App: summary.App ?? summary.app_name,
+    ActiveDevices: summary.ActiveDevices ?? summary.active_devices,
+    Crashes: summary.Crashes ?? summary.crashes,
+    Feedback: summary.Feedback ?? summary.feedback,
+    Issues: summary.Issues ?? summary.issues,
+    Logs: summary.Logs ?? summary.logs,
+    Sessions: summary.sessions,
+    TopCrashes: items(summary.TopCrashes ?? summary.top_crashes),
+    TopFeedback: items(summary.TopFeedback ?? summary.top_feedback),
+    TopIssues: items(summary.TopIssues ?? summary.top_issues),
   };
 }

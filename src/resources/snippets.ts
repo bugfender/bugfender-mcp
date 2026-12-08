@@ -9,7 +9,7 @@ export function registerSnippetResource(server: McpServer, context: ServerContex
     async (uri, variables) => {
       const appId = String(variables.app_id);
       const platform = String(variables.platform);
-      const app = await context.client.get<{ key: string }>(`/app/${appId}`);
+      const app = await context.client.getJson("/api/app/{id}", { id: appId }, {});
       const text = sdkSnippet(platform, app.key);
 
       return {
