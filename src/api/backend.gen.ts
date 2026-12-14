@@ -2181,7 +2181,6 @@ export interface components {
             debug_mode: boolean;
             device_name_format: string;
             device_name_hidden: boolean;
-            display_options: components["schemas"]["DashboardAppDisplayOptions"];
             github_active: boolean;
             has_devices: boolean;
             id: number;
@@ -2189,9 +2188,6 @@ export interface components {
             languages: components["schemas"]["DashboardAppLanguage"][];
             log_viewer_display_options: components["schemas"]["LogViewerDisplayOptions"];
             name: string;
-            needs_android_sdk_update: boolean;
-            needs_ios_sdk_update: boolean;
-            needs_web_sdk_update: boolean;
             operating_system: number;
             os_names: string[];
             os_versions: components["schemas"]["DashboardAppOSVersion"][];
@@ -2201,19 +2197,6 @@ export interface components {
             time_zone: string;
             upload_symbols_token: string;
             versions: components["schemas"]["DashboardAppVersion"][];
-        };
-        DashboardAppDisplayOptions: {
-            crashes: boolean;
-            custom: {
-                [key: string]: boolean;
-            };
-            device_id: boolean;
-            device_name: boolean;
-            enabled: boolean;
-            issues: boolean;
-            model: boolean;
-            os: boolean;
-            version: boolean;
         };
         DashboardAppLanguage: {
             id: number;
@@ -2743,8 +2726,20 @@ export interface components {
         LogsTimeSeriesBucket: {
             /** @description Number of logs in the bucket. */
             count: number;
+            debug_logs: number;
+            /** @description Exclusive bucket end, clipped to the effective query range. */
+            end_time: string;
+            error_logs: number;
+            fatal_logs: number;
+            /** @description Feedback marker log occurrences matching the log filters. */
+            feedback: number;
+            info_logs: number;
+            /** @description Combined issue and crash marker log occurrences matching the log filters. */
+            reports: number;
             /** @description Bucket timestamp. */
             time: string;
+            trace_logs: number;
+            warning_logs: number;
         };
         LogViewerDisplayOptions: {
             date: boolean;
@@ -2841,11 +2836,11 @@ export interface components {
             total: boolean;
         };
         NetworkDetailsMetricBucket: {
-            avgDurationMs: number;
+            avgDurationMs?: number;
             bucket_start: string;
             failedPct: number;
-            p95Ms: number;
-            p99Ms: number;
+            p95Ms?: number;
+            p99Ms?: number;
             pct2xx: number;
             pct3xx: number;
             pct4xx: number;
@@ -2854,6 +2849,8 @@ export interface components {
             total: number;
         };
         NetworkDetailsResponse: {
+            chart_range_expanded?: boolean;
+            chart_unavailable?: boolean;
             metrics_over_time: components["schemas"]["NetworkDetailsMetricBucket"][];
             out_of_retention_period?: boolean;
             sample_request_columns: components["schemas"]["NetworkSampleColumnDef"][];

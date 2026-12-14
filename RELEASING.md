@@ -1,6 +1,6 @@
 # Releasing
 
-`pnpm check` checks this checkout against its bundled API contract, not the live backend. After releasing MCP, set the backend repository’s Bitbucket variable `SUPPORTED_MCP_COMMIT` to the full Git SHA of the supported release so backend deployments check that consumer. For the first backend rollout, pin the reviewed, fetchable contract-aware MCP commit.
+`pnpm check` checks this checkout against its bundled API contract, not the live backend. Before deploying, backend CI checks its candidate contract against the latest merged MCP `main`. Merge the initial contract checker into MCP `main` before enabling that backend pipeline.
 
 ## Hosted MCP release
 

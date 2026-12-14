@@ -171,9 +171,6 @@
           "device_name_hidden": {
             "type": "boolean"
           },
-          "display_options": {
-            "$ref": "#/components/schemas/DashboardAppDisplayOptions"
-          },
           "github_active": {
             "type": "boolean"
           },
@@ -198,15 +195,6 @@
           },
           "name": {
             "type": "string"
-          },
-          "needs_android_sdk_update": {
-            "type": "boolean"
-          },
-          "needs_ios_sdk_update": {
-            "type": "boolean"
-          },
-          "needs_web_sdk_update": {
-            "type": "boolean"
           },
           "operating_system": {
             "type": "integer"
@@ -255,7 +243,6 @@
           "debug_mode",
           "device_name_format",
           "device_name_hidden",
-          "display_options",
           "github_active",
           "has_devices",
           "id",
@@ -263,9 +250,6 @@
           "languages",
           "log_viewer_display_options",
           "name",
-          "needs_android_sdk_update",
-          "needs_ios_sdk_update",
-          "needs_web_sdk_update",
           "operating_system",
           "os_names",
           "os_versions",
@@ -275,52 +259,6 @@
           "time_zone",
           "upload_symbols_token",
           "versions"
-        ],
-        "type": "object"
-      },
-      "DashboardAppDisplayOptions": {
-        "properties": {
-          "crashes": {
-            "type": "boolean"
-          },
-          "custom": {
-            "additionalProperties": {
-              "type": "boolean"
-            },
-            "type": "object"
-          },
-          "device_id": {
-            "type": "boolean"
-          },
-          "device_name": {
-            "type": "boolean"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "issues": {
-            "type": "boolean"
-          },
-          "model": {
-            "type": "boolean"
-          },
-          "os": {
-            "type": "boolean"
-          },
-          "version": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "crashes",
-          "custom",
-          "device_id",
-          "device_name",
-          "enabled",
-          "issues",
-          "model",
-          "os",
-          "version"
         ],
         "type": "object"
       },
@@ -1769,14 +1707,53 @@
             "description": "Number of logs in the bucket.",
             "type": "integer"
           },
+          "debug_logs": {
+            "type": "integer"
+          },
+          "end_time": {
+            "description": "Exclusive bucket end, clipped to the effective query range.",
+            "type": "string"
+          },
+          "error_logs": {
+            "type": "integer"
+          },
+          "fatal_logs": {
+            "type": "integer"
+          },
+          "feedback": {
+            "description": "Feedback marker log occurrences matching the log filters.",
+            "type": "integer"
+          },
+          "info_logs": {
+            "type": "integer"
+          },
+          "reports": {
+            "description": "Combined issue and crash marker log occurrences matching the log filters.",
+            "type": "integer"
+          },
           "time": {
             "description": "Bucket timestamp.",
             "type": "string"
+          },
+          "trace_logs": {
+            "type": "integer"
+          },
+          "warning_logs": {
+            "type": "integer"
           }
         },
         "required": [
           "count",
-          "time"
+          "debug_logs",
+          "end_time",
+          "error_logs",
+          "fatal_logs",
+          "feedback",
+          "info_logs",
+          "reports",
+          "time",
+          "trace_logs",
+          "warning_logs"
         ],
         "type": "object"
       },
@@ -2157,11 +2134,8 @@
           }
         },
         "required": [
-          "avgDurationMs",
           "bucket_start",
           "failedPct",
-          "p95Ms",
-          "p99Ms",
           "pct2xx",
           "pct3xx",
           "pct4xx",
@@ -2173,6 +2147,12 @@
       },
       "NetworkDetailsResponse": {
         "properties": {
+          "chart_range_expanded": {
+            "type": "boolean"
+          },
+          "chart_unavailable": {
+            "type": "boolean"
+          },
           "metrics_over_time": {
             "items": {
               "$ref": "#/components/schemas/NetworkDetailsMetricBucket"

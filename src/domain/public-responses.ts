@@ -61,8 +61,7 @@ export function publicAppDetails(app: ApiResponse<"/api/app/{id}">) {
   return copyDefined(app, [
     "public_app_id", "name", "operating_system", "has_devices", "data_collection_enabled", "debug_mode",
     "device_name_format", "device_name_hidden", "date_format", "time_zone", "languages", "os_names", "os_versions",
-    "versions", "github_active", "needs_android_sdk_update", "needs_ios_sdk_update", "needs_web_sdk_update",
-    "display_options", "log_viewer_display_options",
+    "versions", "github_active", "log_viewer_display_options",
   ]);
 }
 
