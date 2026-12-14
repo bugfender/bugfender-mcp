@@ -16,8 +16,10 @@
             "type": "boolean"
           },
           "region": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "url": {
             "type": "string"
@@ -111,13 +113,17 @@
           },
           "next_cursor": {
             "description": "Cursor to the next page. Null when there are no more pages.",
-            "nullable": true,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "total_count": {
             "description": "Total number of available versions. Null when requesting a cursor page.",
-            "nullable": true,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "total_count_is_accurate": {
             "description": "Whether returned total count is accurate.",
@@ -467,8 +473,10 @@
             "uniqueItems": false
           },
           "password_last_changed_at": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "picture": {
             "type": "string"
@@ -486,8 +494,10 @@
             "type": "boolean"
           },
           "subscribed_at": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "teams": {
             "items": {
@@ -506,8 +516,10 @@
             "type": "boolean"
           },
           "two_factor_authentication_phone_number": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "user_hash": {
             "type": "string"
@@ -627,8 +639,10 @@
             "type": "string"
           },
           "subscription_state": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -726,8 +740,10 @@
         "properties": {
           "enabled": {
             "description": "Sets whether Logs should be gathered for the Device.",
-            "nullable": true,
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1131,8 +1147,10 @@
             "type": "string"
           },
           "device.sdk_type": {
-            "nullable": true,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "device.type": {
             "type": "string"
@@ -1189,8 +1207,10 @@
             "type": "string"
           },
           "issue_uuid": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "js_xpath": {
             "type": "string"
@@ -1609,19 +1629,25 @@
             "uniqueItems": false
           },
           "last": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "next": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "out_of_retention_period": {
             "type": "boolean"
           },
           "previous": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "search_results": {
             "$ref": "#/components/schemas/LogsPaginatedSearchResults"
@@ -1639,20 +1665,28 @@
       "LogsPaginatedSearchResults": {
         "properties": {
           "current": {
-            "nullable": true,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "next": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "previous": {
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "total": {
-            "nullable": true,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1768,59 +1802,8 @@
         ],
         "type": "object"
       },
-      "MCPDailySummaryResponse": {
+      "MCPDailySummaryFallbackResponse": {
         "properties": {
-          "ActiveDevices": {
-            "type": "integer"
-          },
-          "App": {
-            "type": "string"
-          },
-          "Crashes": {
-            "type": "integer"
-          },
-          "Errors": {
-            "type": "integer"
-          },
-          "Feedback": {
-            "type": "integer"
-          },
-          "Issues": {
-            "type": "integer"
-          },
-          "Logs": {
-            "type": "integer"
-          },
-          "PublicAppID": {
-            "type": "string"
-          },
-          "TopCrashes": {
-            "items": {
-              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
-            },
-            "nullable": true,
-            "type": "array",
-            "uniqueItems": false
-          },
-          "TopFeedback": {
-            "items": {
-              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
-            },
-            "nullable": true,
-            "type": "array",
-            "uniqueItems": false
-          },
-          "TopIssues": {
-            "items": {
-              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
-            },
-            "nullable": true,
-            "type": "array",
-            "uniqueItems": false
-          },
-          "Trends": {
-            "$ref": "#/components/schemas/MCPDailySummaryTrends"
-          },
           "active_devices": {
             "type": "integer"
           },
@@ -1867,6 +1850,95 @@
             "uniqueItems": false
           }
         },
+        "required": [
+          "active_devices",
+          "app_name",
+          "crashes",
+          "date",
+          "feedback",
+          "issues",
+          "logs",
+          "sessions",
+          "top_crashes",
+          "top_feedback",
+          "top_issues"
+        ],
+        "type": "object"
+      },
+      "MCPDailySummaryResponse": {
+        "properties": {
+          "ActiveDevices": {
+            "type": "integer"
+          },
+          "App": {
+            "type": "string"
+          },
+          "Crashes": {
+            "type": "integer"
+          },
+          "Errors": {
+            "type": "integer"
+          },
+          "Feedback": {
+            "type": "integer"
+          },
+          "Issues": {
+            "type": "integer"
+          },
+          "Logs": {
+            "type": "integer"
+          },
+          "PublicAppID": {
+            "type": "string"
+          },
+          "TopCrashes": {
+            "items": {
+              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": false
+          },
+          "TopFeedback": {
+            "items": {
+              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": false
+          },
+          "TopIssues": {
+            "items": {
+              "$ref": "#/components/schemas/MCPDailySummaryTopIssue"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "uniqueItems": false
+          },
+          "Trends": {
+            "$ref": "#/components/schemas/MCPDailySummaryTrends"
+          }
+        },
+        "required": [
+          "ActiveDevices",
+          "App",
+          "Crashes",
+          "Errors",
+          "Feedback",
+          "Issues",
+          "Logs",
+          "PublicAppID",
+          "TopCrashes",
+          "TopFeedback",
+          "TopIssues",
+          "Trends"
+        ],
         "type": "object"
       },
       "MCPDailySummaryTopIssue": {
@@ -4881,7 +4953,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MCPDailySummaryResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MCPDailySummaryResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MCPDailySummaryFallbackResponse"
+                    }
+                  ]
                 }
               }
             },
@@ -5240,16 +5319,20 @@
             "in": "query",
             "name": "enabled",
             "schema": {
-              "nullable": true,
-              "type": "boolean"
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           {
             "in": "query",
             "name": "erased",
             "schema": {
-              "nullable": true,
-              "type": "boolean"
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           {

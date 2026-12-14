@@ -647,7 +647,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["MCPDailySummaryResponse"];
+                        "application/json": components["schemas"]["MCPDailySummaryResponse"] | components["schemas"]["MCPDailySummaryFallbackResponse"];
                     };
                 };
                 /** @description Bad Request */
@@ -2749,30 +2749,32 @@ export interface components {
         MCPCountResponse: {
             count: number;
         };
+        MCPDailySummaryFallbackResponse: {
+            active_devices: number;
+            app_name: string;
+            crashes: number;
+            date: string;
+            feedback: number;
+            issues: number;
+            logs: number;
+            sessions: number;
+            top_crashes: components["schemas"]["MCPDailySummaryTopIssue"][];
+            top_feedback: components["schemas"]["MCPDailySummaryTopIssue"][];
+            top_issues: components["schemas"]["MCPDailySummaryTopIssue"][];
+        };
         MCPDailySummaryResponse: {
-            active_devices?: number;
-            ActiveDevices?: number;
-            App?: string;
-            app_name?: string;
-            crashes?: number;
-            Crashes?: number;
-            date?: string;
-            Errors?: number;
-            feedback?: number;
-            Feedback?: number;
-            issues?: number;
-            Issues?: number;
-            logs?: number;
-            Logs?: number;
-            PublicAppID?: string;
-            sessions?: number;
-            top_crashes?: components["schemas"]["MCPDailySummaryTopIssue"][];
-            top_feedback?: components["schemas"]["MCPDailySummaryTopIssue"][];
-            top_issues?: components["schemas"]["MCPDailySummaryTopIssue"][];
-            TopCrashes?: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
-            TopFeedback?: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
-            TopIssues?: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
-            Trends?: components["schemas"]["MCPDailySummaryTrends"];
+            ActiveDevices: number;
+            App: string;
+            Crashes: number;
+            Errors: number;
+            Feedback: number;
+            Issues: number;
+            Logs: number;
+            PublicAppID: string;
+            TopCrashes: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
+            TopFeedback: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
+            TopIssues: components["schemas"]["MCPDailySummaryTopIssue"][] | null;
+            Trends: components["schemas"]["MCPDailySummaryTrends"];
         };
         MCPDailySummaryTopIssue: {
             Count: number;

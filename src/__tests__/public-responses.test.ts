@@ -129,7 +129,10 @@ describe("public MCP response normalization", () => {
   });
 
   it("preserves counts from the backend's fallback daily summary", () => {
-    expect(normalizeAppSummary({ app_name: "Demo", active_devices: 0, sessions: 2, logs: 0 })).toMatchObject({
+    expect(normalizeAppSummary({
+      app_name: "Demo", date: "2026-01-02", active_devices: 0, sessions: 2, logs: 0,
+      issues: 0, crashes: 0, feedback: 0, top_issues: [], top_crashes: [], top_feedback: [],
+    })).toMatchObject({
       App: "Demo", ActiveDevices: 0, Sessions: 2, Logs: 0, TopCrashes: [],
     });
   });
@@ -137,6 +140,9 @@ describe("public MCP response normalization", () => {
   it("normalizes daily summaries and sanitizes crash titles", () => {
     expect(normalizeAppSummary({
       App: "Sample App",
+      PublicAppID: "demo",
+      Trends: {},
+      Errors: 0,
       ActiveDevices: 3,
       Crashes: 1,
       Feedback: 0,
@@ -144,7 +150,7 @@ describe("public MCP response normalization", () => {
       Logs: 10,
       Internal: "private",
       TopCrashes: [{ Title: "Failure for user@example.com", Count: 1, Debug: "private" }],
-      TopFeedback: [],
+      TopFeedback: null,
       TopIssues: [],
     })).toEqual({
       App: "Sample App",

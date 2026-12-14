@@ -85,19 +85,20 @@ export function sanitizeDiagnosticText(value: unknown): string {
 }
 
 export function normalizeAppSummary<T extends Summary>(summary: T) {
-  const items = (value: Summary["TopIssues"]) => (value ?? []).map(item => ({
+  const items = (value: Extract<Summary, { App: string }>["TopIssues"]) => (value ?? []).map(item => ({
     Title: sanitizeDiagnosticText(item.Title), Count: item.Count,
   }));
+  const normal = "App" in summary;
   return {
-    App: summary.App ?? summary.app_name,
-    ActiveDevices: summary.ActiveDevices ?? summary.active_devices,
-    Crashes: summary.Crashes ?? summary.crashes,
-    Feedback: summary.Feedback ?? summary.feedback,
-    Issues: summary.Issues ?? summary.issues,
-    Logs: summary.Logs ?? summary.logs,
-    Sessions: summary.sessions,
-    TopCrashes: items(summary.TopCrashes ?? summary.top_crashes),
-    TopFeedback: items(summary.TopFeedback ?? summary.top_feedback),
-    TopIssues: items(summary.TopIssues ?? summary.top_issues),
+    App: normal ? summary.App : summary.app_name,
+    ActiveDevices: normal ? summary.ActiveDevices : summary.active_devices,
+    Crashes: normal ? summary.Crashes : summary.crashes,
+    Feedback: normal ? summary.Feedback : summary.feedback,
+    Issues: normal ? summary.Issues : summary.issues,
+    Logs: normal ? summary.Logs : summary.logs,
+    Sessions: normal ? undefined : summary.sessions,
+    TopCrashes: items(normal ? summary.TopCrashes : summary.top_crashes),
+    TopFeedback: items(normal ? summary.TopFeedback : summary.top_feedback),
+    TopIssues: items(normal ? summary.TopIssues : summary.top_issues),
   };
 }

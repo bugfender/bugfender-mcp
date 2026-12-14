@@ -43,7 +43,9 @@ export function operation<P extends Route<M>, M extends Method = "get">(route: P
     const scalar = (type: unknown) => ["string", "number", "integer", "boolean"].includes(String(type));
     const repeated = p.in === "query" && schema.type === "array" && schema.items && typeof schema.items === "object"
       && "type" in schema.items && scalar(schema.items.type) && p.explode !== false;
-    if ((!scalar(schema.type) && !repeated) || (p.style && p.style !== (p.in === "path" ? "simple" : "form"))) {
+    const nullableScalar = Array.isArray(schema.type) && schema.type.length === 2
+      && schema.type.includes("null") && schema.type.some(scalar);
+    if ((!scalar(schema.type) && !nullableScalar && !repeated) || (p.style && p.style !== (p.in === "path" ? "simple" : "form"))) {
       throw new Error(`Unsupported OpenAPI parameter encoding: ${route} ${name}`);
     }
     // Zod's converter restricts date-time to UTC; the backend accepts all RFC3339 offsets.
