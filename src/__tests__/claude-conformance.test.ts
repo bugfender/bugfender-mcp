@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createHostedHttpServer,
   type HostedHttpOptions,
@@ -123,6 +123,27 @@ describe("Claude remote connector conformance", () => {
     }
     for (const name of expectedWriteTools) {
       expect(byName.get(name)?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    }
+  });
+
+  it("sends the backend's numeric open status for list_issues", async () => {
+    const baseUrl = await start();
+    const fetch = globalThis.fetch.bind(globalThis);
+    let query: URLSearchParams | undefined;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.origin !== "https://api.test") return fetch(input, init);
+      query = url.searchParams;
+      return Promise.resolve(Response.json({ data: [] }));
+    });
+    try {
+      const response = await mcp(baseUrl, { jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "list_issues", arguments: { app_id: "demo", issue_status: "open" } } });
+      expect(await response.json()).toMatchObject({ result: { isError: false } });
+      expect(query?.getAll("status")).toEqual(["1"]);
+      expect(query?.has("issue_status")).toBe(false);
+    } finally {
+      spy.mockRestore();
     }
   });
 

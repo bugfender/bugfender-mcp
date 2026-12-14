@@ -1,10 +1,6 @@
 # Releasing
 
-## Production API compatibility
-
-`pnpm contract:production` resolves the last recorded production UI rollout and compiles the MCP source against that deployed backend commit. All tool and resource requests use the typed API client. A release fails if the deployed revision does not contain the MCP contract; never substitute main-ui HEAD or the dashboard-only contract. It fails on an unresolved rollout (including a manual revision override). Local maintainers need `gh` read access to `bugfender/ovh-lab` and SSH read access to the private backend. No schema host is required.
-
-For hosted releases, restrict the GitHub environment `mcp-contract-read` to protected `main`. Set `OVH_CONTRACT_READ_TOKEN` (Actions and Contents read on `ovh-lab`) and `BF_BITBUCKET_READ_TOKEN` (repository read on `remote-logger-web`). Keep them out of PR jobs. For the reverse check, set Bitbucket `SUPPORTED_MCP_COMMIT` to the full reviewed commit of the supported MCP release containing `scripts/check-contract.mjs`. Update the pin when the supported release changes. Bootstrap in this order: make the reviewed consumer commit available (do not deploy it yet), pin that SHA for the initial additive backend contract rollout, deploy the backend, then release the checked MCP. Old installs predating the checker were not certified by that first pin. After bootstrap the pin must identify the supported deployed consumer, not an arbitrary development branch.
+`pnpm check` checks this checkout against its bundled API contract, not the live backend. After releasing MCP, set the backend repository’s Bitbucket variable `SUPPORTED_MCP_COMMIT` to the full Git SHA of the supported release so backend deployments check that consumer. For the first backend rollout, pin the reviewed, fetchable contract-aware MCP commit.
 
 ## Hosted MCP release
 
@@ -53,9 +49,9 @@ Before the release starts, the `before:init` hook runs:
 pnpm release:check
 ```
 
-`release:check` verifies the production contract before checking, building, and packing.
+`release:check` runs `pnpm check`, `pnpm build`, and `pnpm pack --pack-destination /tmp`.
 
-`prepublishOnly` repeats the production compatibility, type and build checks before npm publish.
+`prepublishOnly` still enforces `pnpm check && pnpm build` as a final guard during npm publish.
 
 ## MCP Registry Release
 

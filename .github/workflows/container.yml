@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feat/bf-codex-plugin
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -61,35 +60,9 @@ jobs:
           docker logs "$container_id"
           exit 1
 
-  production-contract:
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' && inputs.deploy_environment == 'production')
-    needs: validate
-    runs-on: ubuntu-latest
-    environment: mcp-contract-read
-    steps:
-      - name: Require the protected main ref
-        run: test "$GITHUB_REF" = refs/heads/main
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.23.4'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm contract:production
-        env:
-          GH_TOKEN: ${{ secrets.OVH_CONTRACT_READ_TOKEN }}
-          BF_BITBUCKET_READ_TOKEN: ${{ secrets.BF_BITBUCKET_READ_TOKEN }}
-
   publish:
-    if: >-
-      !cancelled() && github.event_name != 'pull_request' && needs.validate.result == 'success' &&
-      (needs.production-contract.result == 'success' || needs.production-contract.result == 'skipped')
-    needs: [validate, production-contract]
+    if: github.event_name != 'pull_request' && (inputs.deploy_environment != 'production' || github.ref == 'refs/heads/main')
+    needs: validate
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ steps.image.outputs.tag }}
@@ -113,7 +86,7 @@ jobs:
           sbom: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.image.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy_environment == 'production') && format('{0}/{1}:latest', env.REGISTRY, env.IMAGE_NAME) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

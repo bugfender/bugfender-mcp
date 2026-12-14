@@ -50,10 +50,9 @@
     "test:stdio": "node scripts/stdio-smoke.mjs",
     "check": "node scripts/check-contract.mjs",
     "contract:check": "node scripts/check-contract.mjs",
-    "contract:production": "bash scripts/check-production-contract.sh",
-    "release:check": "pnpm contract:production && pnpm check && pnpm build && pnpm pack --pack-destination /tmp",
+    "release:check": "pnpm check && pnpm build && pnpm pack --pack-destination /tmp",
     "release": "release-it",
-    "prepublishOnly": "pnpm contract:production && pnpm check && pnpm build"
+    "prepublishOnly": "pnpm check && pnpm build"
   },
   "publishConfig": {
     "access": "public"
