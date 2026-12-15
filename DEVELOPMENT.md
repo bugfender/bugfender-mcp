@@ -83,6 +83,8 @@ LICENSE               Apache-2.0 license
 
 ## Development Notes
 
+[How backend and MCP contract checks fit together](https://bitbucket.org/bugfender/remote-logger-web/src/develop-ui/docs/internal-api-types.md#markdown-header-mcp-consumer-contract) (Bugfender team access required).
+
 - Bind a tool to its approved backend operation with `operation(route)`. Use its `fields` for MCP validation and discovery and forward the validated parameters using `context.client.getJson`. Simple reads expose backend filters automatically; specialized tools select fields or adapt public aliases. Define only MCP-specific behavior locally, not a second API field schema. There are no raw get/post/put methods. Use the typed status mutation for writes. `pnpm check` generates the types, type-checks, and lints for unapproved HTTP access. The public checkout type-checks without credentials.
 - To refresh the snapshot, download `https://app.bugfender.com/api/mcp-openapi.json` to `src/api/backend.openapi.json`, review the diff, then run `pnpm check` and `pnpm test`. For local changes, use `make -C ../remote-logger-web/bugfender-web mcp-contract` and copy only `mcp-contract/openapi.json`. Never use the full dashboard contract.
 - companion skills are maintained in `bugfender/bugfender-skills`.
