@@ -1,6 +1,6 @@
 # Releasing
 
-`pnpm check` checks this checkout against its bundled API contract, not the live backend. Before deploying, backend CI checks its candidate contract against the latest merged MCP `main`. Merge the initial contract checker into MCP `main` before enabling that backend pipeline.
+`pnpm check` checks this checkout against its bundled API contract, not the live backend. The production contract workflow checks `/api/mcp-openapi.json` daily or on demand. A difference is reported separately from a failed compatibility check. Backend PRs changing the contract check MCP `main`, so merge the MCP generation scripts first.
 
 ## Hosted MCP release
 

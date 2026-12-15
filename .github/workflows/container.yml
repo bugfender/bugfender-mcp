@@ -1,4 +1,4 @@
-name: Container and deploy hosted MCP
+name: MCP CI and deployment
 
 on:
   push:
@@ -30,7 +30,7 @@ env:
   IMAGE_NAME: bugfender/bugfender-mcp
 
 jobs:
-  validate:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +62,7 @@ jobs:
 
   publish:
     if: github.event_name != 'pull_request' && (inputs.deploy_environment != 'production' || github.ref == 'refs/heads/main')
-    needs: validate
+    needs: check
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ steps.image.outputs.tag }}

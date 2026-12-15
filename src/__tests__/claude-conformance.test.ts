@@ -126,7 +126,10 @@ describe("Claude remote connector conformance", () => {
     }
   });
 
-  it("sends the backend's numeric open status for list_issues", async () => {
+  it.each([
+    ["new", "0"], ["open", "1"], ["in_progress", "2"], ["resolved", "3"],
+    ["closed", "4"], ["muted", "5"], ["invalid", "6"],
+  ])("sends the numeric status for list_issues: %s", async (status, wireValue) => {
     const baseUrl = await start();
     const fetch = globalThis.fetch.bind(globalThis);
     let query: URLSearchParams | undefined;
@@ -138,9 +141,9 @@ describe("Claude remote connector conformance", () => {
     });
     try {
       const response = await mcp(baseUrl, { jsonrpc: "2.0", id: 3, method: "tools/call",
-        params: { name: "list_issues", arguments: { app_id: "demo", issue_status: "open" } } });
+        params: { name: "list_issues", arguments: { app_id: "demo", issue_status: status } } });
       expect(await response.json()).toMatchObject({ result: { isError: false } });
-      expect(query?.getAll("status")).toEqual(["1"]);
+      expect(query?.getAll("status")).toEqual([wireValue]);
       expect(query?.has("issue_status")).toBe(false);
     } finally {
       spy.mockRestore();
