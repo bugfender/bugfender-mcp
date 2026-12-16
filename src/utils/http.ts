@@ -1,3 +1,8 @@
+// Keep spaces, quotes, and backslashes inside one backend search token.
+export function searchToken(key: string, value: string) {
+  return `${key}:"${value.replace(/["\\]/g, "\\$&")}"`;
+}
+
 export function paramsToSearch(params: Record<string, unknown>): URLSearchParams {
   const search = new URLSearchParams();
 

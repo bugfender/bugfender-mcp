@@ -40,26 +40,23 @@ describe("BugfenderClient", () => {
     it("makes GET requests and returns parsed JSON", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({ items: [1, 2] }));
       const client = makeClient();
-      const result = await client.get("/mcp/apps");
+      const result = await client.getJson("/api/app/{id}/versions", { id: "app-1" }, {});
       expect(result).toEqual({ items: [1, 2] });
       expect(fetchSpy).toHaveBeenCalledOnce();
       const [url] = fetchSpy.mock.calls[0];
-      expect(url).toBe("https://api.test/mcp/apps");
+      expect(url).toBe("https://api.test/app/app-1/versions");
     });
 
-    it("makes POST requests with JSON body", async () => {
-      fetchSpy.mockResolvedValueOnce(jsonResponse({ ok: true }));
-      const client = makeClient();
-      await client.post("/mcp/action", { key: "value" });
-      const [, init] = fetchSpy.mock.calls[0];
-      expect(init.method).toBe("POST");
-      expect(init.body).toBe(JSON.stringify({ key: "value" }));
+    it("does not retry a write on uncertain server failure", async () => {
+      fetchSpy.mockResolvedValueOnce(jsonResponse({}, 503));
+      await expect(makeClient().updateIssueStatus({ app_id: "a", hash: "h" }, { status: 3 })).rejects.toThrow(BugfenderApiError);
+      expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
     it("makes PUT requests with JSON body", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({ ok: true }));
       const client = makeClient();
-      await client.put("/app/app-1/issues-aggregation/hash-1", { status: 3 });
+      await client.updateIssueStatus({ app_id: "app-1", hash: "hash-1" }, { status: 3 });
       const [url, init] = fetchSpy.mock.calls[0];
       expect(url).toBe("https://api.test/app/app-1/issues-aggregation/hash-1");
       expect(init.method).toBe("PUT");
@@ -71,17 +68,17 @@ describe("BugfenderClient", () => {
     it("sets Authorization when token is present", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({}));
       const client = makeClient({ apiToken: "my-token" });
-      await client.get("/test");
+      await client.getJson("/api/me", {}, {});
       const [, init] = fetchSpy.mock.calls[0];
       const headers = init.headers as Headers;
       expect(headers.get("Authorization")).toBe("Bearer my-token");
       expect(headers.get("Accept-Encoding")).toBe("identity");
     });
 
-    it("sets Content-Type for POST requests", async () => {
+    it("sets Content-Type for writes", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({}));
       const client = makeClient();
-      await client.post("/test", { x: 1 });
+      await client.updateIssueStatus({ app_id: "a", hash: "h" }, { status: 1 });
       const [, init] = fetchSpy.mock.calls[0];
       const headers = init.headers as Headers;
       expect(headers.get("Content-Type")).toBe("application/json");
@@ -90,7 +87,7 @@ describe("BugfenderClient", () => {
     it("does not set Content-Type for GET requests", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({}));
       const client = makeClient();
-      await client.get("/test");
+      await client.getJson("/api/me", {}, {});
       const [, init] = fetchSpy.mock.calls[0];
       const headers = init.headers as Headers;
       expect(headers.get("Content-Type")).toBeNull();
@@ -104,7 +101,7 @@ describe("BugfenderClient", () => {
         .mockResolvedValueOnce(jsonResponse({}, 429))
         .mockResolvedValueOnce(jsonResponse({ ok: true }));
       const client = makeClient();
-      const result = await client.get("/test");
+      const result = await client.getJson("/api/me", {}, {});
       expect(result).toEqual({ ok: true });
       expect(fetchSpy).toHaveBeenCalledTimes(3);
     });
@@ -114,7 +111,7 @@ describe("BugfenderClient", () => {
         .mockResolvedValueOnce(jsonResponse({}, 500))
         .mockResolvedValueOnce(jsonResponse({ ok: true }));
       const client = makeClient();
-      const result = await client.get("/test");
+      const result = await client.getJson("/api/me", {}, {});
       expect(result).toEqual({ ok: true });
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     });
@@ -122,14 +119,14 @@ describe("BugfenderClient", () => {
     it("does not retry on 400", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({ error: "bad" }, 400));
       const client = makeClient();
-      await expect(client.get("/test")).rejects.toThrow(BugfenderApiError);
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow(BugfenderApiError);
       expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
     it("does not retry on 404", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({}, 404));
       const client = makeClient();
-      await expect(client.get("/test")).rejects.toThrow(BugfenderApiError);
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow(BugfenderApiError);
       expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
@@ -139,7 +136,7 @@ describe("BugfenderClient", () => {
         .mockResolvedValueOnce(jsonResponse({}, 429))
         .mockResolvedValueOnce(jsonResponse({}, 429));
       const client = makeClient();
-      await expect(client.get("/test")).rejects.toThrow(BugfenderApiError);
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow(BugfenderApiError);
       expect(fetchSpy).toHaveBeenCalledTimes(3);
     });
   });
@@ -154,12 +151,38 @@ describe("BugfenderClient", () => {
         // Retried original request
         .mockResolvedValueOnce(jsonResponse({ data: "ok" }));
       const client = makeClient();
-      const result = await client.get("/test");
+      const result = await client.getJson("/api/me", {}, {});
       expect(result).toEqual({ data: "ok" });
       expect(fetchSpy).toHaveBeenCalledTimes(3);
       // Verify the refresh call went to /mcp/refresh
       const [refreshUrl] = fetchSpy.mock.calls[1];
       expect(refreshUrl).toBe("https://api.test/mcp/refresh");
+    });
+
+    it.each([{ statuses: [429] }, { statuses: [503, 429] }])("refreshes on 401 after $statuses", async ({ statuses }) => {
+      for (const status of statuses) {
+        fetchSpy.mockResolvedValueOnce(jsonResponse({}, status, { "Retry-After": "0" }));
+      }
+      fetchSpy
+        .mockResolvedValueOnce(jsonResponse({}, 401))
+        .mockResolvedValueOnce(jsonResponse({ api_token: "new_api" }))
+        .mockResolvedValueOnce(jsonResponse({ public_id: "me" }));
+
+      await expect(makeClient().getJson("/api/me", {}, {})).resolves.toEqual({ public_id: "me" });
+      expect(fetchSpy.mock.calls.at(-2)?.[0]).toBe("https://api.test/mcp/refresh");
+      const [url, init] = fetchSpy.mock.calls.at(-1)!;
+      expect(url).toBe("https://api.test/me");
+      expect(init.headers.get("Authorization")).toBe("Bearer new_api");
+    });
+
+    it("stops after one refresh if the new token also returns 401", async () => {
+      fetchSpy
+        .mockResolvedValueOnce(jsonResponse({}, 401))
+        .mockResolvedValueOnce(jsonResponse({ api_token: "new_api" }))
+        .mockResolvedValueOnce(jsonResponse({}, 401));
+
+      await expect(makeClient().getJson("/api/me", {}, {})).rejects.toMatchObject({ status: 401 });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
     });
 
     it("calls persistTokens (saveConfig) after successful refresh", async () => {
@@ -169,7 +192,7 @@ describe("BugfenderClient", () => {
         .mockResolvedValueOnce(jsonResponse({ api_token: "new_api", refresh_token: "new_refresh" }))
         .mockResolvedValueOnce(jsonResponse({ ok: true }));
       const client = makeClient();
-      await client.get("/test");
+      await client.getJson("/api/me", {}, {});
       expect(saveConfig).toHaveBeenCalled();
     });
 
@@ -178,7 +201,7 @@ describe("BugfenderClient", () => {
         .mockResolvedValueOnce(jsonResponse({}, 401))
         .mockResolvedValueOnce(jsonResponse({}, 401));
       const client = makeClient();
-      await expect(client.get("/test")).rejects.toThrow("token expired");
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow("token expired");
     });
 
     it("logs to console.error when refresh throws", async () => {
@@ -188,7 +211,7 @@ describe("BugfenderClient", () => {
         // Refresh call throws a network error
         .mockRejectedValueOnce(new Error("network error"));
       const client = makeClient();
-      await expect(client.get("/test")).rejects.toThrow("token expired");
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow("token expired");
       expect(consoleSpy).toHaveBeenCalledOnce();
       const entry = JSON.parse(consoleSpy.mock.calls[0][0] as string) as Record<string, unknown>;
       expect(entry).toMatchObject({
@@ -204,7 +227,7 @@ describe("BugfenderClient", () => {
     it("passes AbortSignal.timeout to fetch", async () => {
       fetchSpy.mockResolvedValueOnce(jsonResponse({}));
       const client = makeClient();
-      await client.get("/test");
+      await client.getJson("/api/me", {}, {});
       const [, init] = fetchSpy.mock.calls[0];
       expect(init.signal).toBeDefined();
     });
@@ -215,7 +238,7 @@ describe("BugfenderClient", () => {
     fetchSpy.mockRejectedValueOnce(new Error("failed for token=secret and customer-log-payload"));
     const client = makeClient();
 
-    await expect(client.get("/app/private-app/issues-aggregation/private-issue", { query: "customer-log-payload" })).rejects.toThrow();
+    await expect(client.getJson("/api/app/{app_id}/issues-aggregation/summary", { app_id: "private-app" }, { query: "customer-log-payload" })).rejects.toThrow();
 
     const entry = consoleSpy.mock.calls[0][0] as string;
     expect(entry).toContain('"event":"bugfender_api_fetch_failed"');
@@ -228,14 +251,19 @@ describe("BugfenderClient", () => {
   describe("auth requirement", () => {
     it("throws 401 BugfenderApiError when no tokens and requireAuth is true", async () => {
       const client = makeClient({ apiToken: undefined, refreshToken: undefined });
-      await expect(client.get("/test")).rejects.toThrow(BugfenderApiError);
+      await expect(client.getJson("/api/me", {}, {})).rejects.toThrow(BugfenderApiError);
     });
 
-    it("allows requests without tokens when requireAuth is false", async () => {
-      fetchSpy.mockResolvedValueOnce(jsonResponse({ public: true }));
-      const client = makeClient({ apiToken: undefined, refreshToken: undefined });
-      const result = await client.get("/test", undefined, false);
-      expect(result).toEqual({ public: true });
+    it("posts refresh JSON without forwarding the expired bearer", async () => {
+      fetchSpy.mockResolvedValueOnce(jsonResponse({}, 401))
+        .mockResolvedValueOnce(jsonResponse({ api_token: "new", refresh_token: "rotated" }))
+        .mockResolvedValueOnce(jsonResponse({ public_id: "me" }));
+      await makeClient().getJson("/api/me", {}, {});
+      const [url, init] = fetchSpy.mock.calls[1];
+      expect(url).toBe("https://api.test/mcp/refresh");
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body)).toEqual({ refresh_token: "tok_refresh" });
+      expect(new Headers(init.headers).get("authorization")).toBeNull();
     });
   });
 });

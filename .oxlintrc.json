@@ -1,0 +1,19 @@
+{
+  "categories": { "correctness": "off" },
+  "ignorePatterns": ["src/client.ts", "src/__tests__/**", "src/api/backend.gen.ts"],
+  "rules": {
+    "no-restricted-globals": ["error", "fetch", "XMLHttpRequest", "WebSocket", "require", "globalThis", "global"],
+    "no-restricted-imports": ["error", {
+      "patterns": [{
+        "group": [
+          "*", "!.", "!..", "!./**", "!../**", "!zod",
+          "!@modelcontextprotocol", "!@modelcontextprotocol/sdk", "!@modelcontextprotocol/sdk/server",
+          "!@modelcontextprotocol/sdk/server/**", "!@modelcontextprotocol/sdk/types.js",
+          "!node:crypto", "!node:fs", "!node:os", "!node:path", "!node:url", "!node:http"
+        ],
+        "message": "Use BugfenderClient for API calls; review new dependencies."
+      }],
+      "paths": [{ "name": "node:http", "importNames": ["get", "request", "default"] }]
+    }]
+  }
+}

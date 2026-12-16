@@ -1,0 +1,40 @@
+name: Check deployed API contract
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and compare the production MCP contract
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 30 \
+            https://app.bugfender.com/api/mcp-openapi.json -o "$RUNNER_TEMP/contract.json"
+          jq -e '(.openapi | startswith("3.1.")) and (.paths | length > 0) and
+            all(.. | objects | select(has("$ref")); .["$ref"] | startswith("#/"))' \
+            "$RUNNER_TEMP/contract.json" >/dev/null
+          if cmp -s src/api/backend.openapi.json "$RUNNER_TEMP/contract.json"; then
+            echo "Production matches the bundled snapshot." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Production differs from the bundled snapshot. Review the API changes."
+            echo "Production differs from the bundled snapshot. See DEVELOPMENT.md to refresh it." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp -f "$RUNNER_TEMP/contract.json" src/api/backend.openapi.json
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm check
+      - run: pnpm test

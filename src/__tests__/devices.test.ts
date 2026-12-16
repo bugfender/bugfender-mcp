@@ -1,52 +1,34 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deviceQuery } from "../tools/devices.js";
 
+const versions = async () => [{ id: 42, version: "2.1", build: "07" }];
+
 describe("device query mapping", () => {
-  it.each([
-    ["last_active", "seen"],
-    ["name_asc", "nameaz"],
-    ["name_desc", "nameza"],
-  ] as const)("maps %s ordering to %s", (order, expected) => {
-    expect(deviceQuery({ order }).order).toBe(expected);
+  it.each(["last_active", "name_asc", "name_desc"] as const)("keeps supported order %s", async order => {
+    expect((await deviceQuery({ order }, versions)).order).toBe(order);
   });
 
-  it("uses the API default ordering and parameter names", () => {
-    expect(deviceQuery({
-      device_id: "device-123*",
-      name: "iPhone*",
-      model: "iPhone 16",
-      os_name: "iOS",
-      os_version: "26.0",
-      current_app_version: "42",
-      device_key_values: "tier=pro",
-      enabled: false,
-      page_size: 10,
-      next_cursor: "cursor",
-    })).toEqual({
-      device_id: "device-123*",
-      device_name: "iPhone*",
-      device_model: "iPhone 16",
-      os_name: "iOS",
-      os_version: "26.0",
-      version: "42",
-      device_key_values: "tier=pro",
-      device_status: 0,
-      order: "seen",
-      format: "json",
-      page_size: 10,
-      next_cursor: "cursor",
+  it("maps legacy named inputs to scoped search tokens and keeps pagination", async () => {
+    expect(await deviceQuery({ name: "iPhone*", model: "iPhone 16", os_name: "iOS", os_version: "26.0", current_app_version: "42", device_key_values: "tier=pro", enabled: false, page_size: 10, next_cursor: "cursor" }, versions)).toEqual({
+      query: 'name:"iPhone*" model:"iPhone 16" os_name:"iOS" os_version:"26.0" custom_tier:"pro" app_version:"2.1" app_build:"07"',
+      enabled: false, order: "last_active", format: "json", page_size: 10, next_cursor: "cursor",
     });
   });
 
-  it("maps enabled devices to device_status=1", () => {
-    expect(deviceQuery({ enabled: true }).device_status).toBe(1);
+  it("does not broaden unsupported device filters or look up a version first", async () => {
+    const lookup = vi.fn(versions);
+    await expect(deviceQuery({ device_id: "device-123*", current_app_version: 42 }, lookup)).rejects.toThrow("does not support UID");
+    expect(lookup).not.toHaveBeenCalled();
   });
 
-  it("accepts a numeric app version ID", () => {
-    expect(deviceQuery({ current_app_version: 42 }).version).toBe(42);
+  it("handles numeric version IDs and never treats an unknown ID as an unfiltered query", async () => {
+    expect((await deviceQuery({ current_app_version: 42 }, versions)).query).toContain('app_build:"07"');
+    await expect(deviceQuery({ current_app_version: 999 }, versions)).rejects.toThrow("Invalid current_app_version");
   });
 
-  it("caps page size at the devices API limit", () => {
-    expect(deviceQuery({ page_size: 200 }).page_size).toBe(100);
+  it("keeps enabled and caps page size without a metadata request", async () => {
+    const lookup = vi.fn(versions);
+    expect(await deviceQuery({ enabled: true, page_size: 200 }, lookup)).toMatchObject({ enabled: true, page_size: 100 });
+    expect(lookup).not.toHaveBeenCalled();
   });
 });

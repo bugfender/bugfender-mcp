@@ -1,116 +1,93 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { operation } from "../api/operation.js";
+import type { ApiResponse } from "../client.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
+import { searchToken as token } from "../utils/http.js";
 import { clampPageSize } from "../utils/pagination.js";
 
-const DEVICE_MAX_PAGE_SIZE = 100;
-
-const DEVICE_ORDER = {
-  last_active: "seen",
-  name_asc: "nameaz",
-  name_desc: "nameza",
-} as const;
-
-type DeviceFilters = {
-  device_id?: string;
-  name?: string;
-  model?: string;
-  os_name?: string;
-  os_version?: string;
-  current_app_version?: string | number;
-  device_key_values?: string;
-  enabled?: boolean;
+const listing = operation("/api/app/{id}/devices");
+// Format and pagination are controlled by the tool. Everything else is a backend filter.
+const { format: _format, next_cursor, page_size, order, ...backendFilters } = listing.fields;
+const filters = {
+  ...backendFilters,
+  device_id: z.string().optional().describe("Unsupported by the device listing API; omit this filter."),
+  name: z.string().optional().describe("Filter by device name. Use * as suffix wildcard (e.g. iPhone*)."),
+  model: z.string().optional().describe("Filter by device model."),
+  os_name: z.string().optional().describe("Filter by operating system name."),
+  os_version: z.string().optional().describe("Filter by OS version string."),
+  current_app_version: z.union([z.string(), z.number().int()]).optional().describe("Filter by app version ID returned by list_app_versions."),
+  device_key_values: z.string().optional().describe("Filter by a custom key=value pair (e.g. tier=pro). Use query for compound filters."),
 };
+const search = {
+  ...filters,
+  order,
+  page_size: page_size.refine(n => n === undefined || n > 0),
+  next_cursor,
+};
+type DeviceInput = Omit<z.infer<z.ZodObject<typeof search>>, "app_id">;
+type Version = ApiResponse<"/api/app/{id}">["versions"][number];
 
-export function deviceQuery(
-  filters: DeviceFilters & {
-    order?: keyof typeof DEVICE_ORDER;
-    page_size?: number;
-    next_cursor?: string;
-  },
-): Record<string, unknown> {
+export async function deviceQuery(f: DeviceInput, lookupVersions: () => Promise<Version[]>) {
+  if (f.device_id !== undefined) throw new Error("Invalid device_id filter: the device list API does not support UID or prefix searches.");
+  const terms: string[] = [];
+  for (const [key, value] of Object.entries({ name: f.name, model: f.model, os_name: f.os_name, os_version: f.os_version })) {
+    if (value) terms.push(token(key, value));
+  }
+  if (f.device_key_values !== undefined) {
+    const pair = /^([\w.-]+)=([^\s"\\=]+)$/.exec(f.device_key_values);
+    if (!pair) throw new Error("Invalid device_key_values: use key=value or use query for compound or quoted values.");
+    terms.push(token(`custom_${pair[1]}`, pair[2]));
+  }
+  if (f.query && (terms.length || f.current_app_version !== undefined)) {
+    throw new Error("Invalid filter combination: use query or individual device search fields, not both.");
+  }
+  if (f.current_app_version !== undefined) {
+    const id = String(f.current_app_version);
+    const version = (await lookupVersions()).find(v => String(v.id) === id);
+    if (!version || !version.version || !version.build) throw new Error("Invalid current_app_version: use a version ID with a version and build from list_app_versions, or use query.");
+    terms.push(token("app_version", version.version), token("app_build", version.build));
+  }
+  const { name, model, os_name, os_version, device_id, current_app_version, device_key_values, ...wire } = f;
   return {
-    device_id: filters.device_id,
-    device_name: filters.name,
-    device_model: filters.model,
-    os_name: filters.os_name,
-    os_version: filters.os_version,
-    version: filters.current_app_version,
-    device_key_values: filters.device_key_values,
-    device_status: filters.enabled === undefined ? undefined : Number(filters.enabled),
-    order: DEVICE_ORDER[filters.order ?? "last_active"],
-    format: "json",
-    page_size: Math.min(clampPageSize(filters.page_size), DEVICE_MAX_PAGE_SIZE),
-    next_cursor: filters.next_cursor,
+    ...wire,
+    format: "json" as const,
+    query: f.query || terms.join(" ") || undefined,
+    enabled: f.enabled,
+    order: f.order ?? "last_active",
+    page_size: Math.min(clampPageSize(f.page_size), 100),
+    next_cursor: f.next_cursor,
   };
 }
 
 export function registerDeviceTools(server: McpServer, context: ServerContext): void {
-  server.registerTool(
-    "search_devices",
-    {
-      title: "Search App Devices",
-      description: "Searches devices observed by a Bugfender app using device, platform, version, and custom-data filters.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        device_id: z.string().optional().describe("Filter by device UID/UDID. Use * as a suffix wildcard for a prefix match."),
-        name: z.string().optional().describe("Filter by device name. Use * as suffix wildcard (e.g. iPhone*)"),
-        model: z.string().optional().describe("Filter by device model."),
-        os_name: z.string().optional().describe("Filter by operating system name (e.g. iOS, Android)."),
-        os_version: z.string().optional().describe("Filter by OS version string."),
-        current_app_version: z.union([z.string(), z.number().int()]).optional().describe("Filter by app version ID returned by list_app_versions."),
-        device_key_values: z.string().optional().describe("Filter by custom device data (for example, tier=pro)."),
-        enabled: z.boolean().optional().describe("Filter by enabled (true) or disabled (false) devices."),
-        order: z.enum(["last_active", "name_asc", "name_desc"]).optional().default("last_active").describe("Sort order. Defaults to last_active."),
-        page_size: z.number().int().positive().optional().describe("Number of devices to return, capped by the server maximum."),
-        next_cursor: z.string().optional().describe("Cursor for next page, from pagination.next_cursor in previous response."),
-      },
-      outputSchema: toolEnvelopeSchema,
-      annotations: readOnlyToolAnnotations,
-      _meta: readOnlyOAuthMetadata,
-    },
-    ({ app_id, ...filters }) =>
-      handleTool(context, async () => {
-        const result = await context.client.get<{ devices?: unknown[]; next_cursor?: string }>(
-          `/app/${app_id}/devices`,
-          deviceQuery(filters),
-        );
-        return ok(result.devices ?? result, { next_cursor: result.next_cursor });
-      }),
-  );
-
-  server.registerTool(
-    "count_devices",
-    {
-      title: "Count App Devices",
-      description: "Counts devices observed by a Bugfender app that match the supplied filters.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        device_id: z.string().optional().describe("Filter by device UID/UDID. Use * as a suffix wildcard for a prefix match."),
-        name: z.string().optional().describe("Filter by device name."),
-        model: z.string().optional().describe("Filter by device model."),
-        os_name: z.string().optional().describe("Filter by operating system name."),
-        os_version: z.string().optional().describe("Filter by OS version string."),
-        current_app_version: z.union([z.string(), z.number().int()]).optional().describe("Filter by app version ID returned by list_app_versions."),
-        device_key_values: z.string().optional().describe("Filter by custom device data (for example, tier=pro)."),
-        enabled: z.boolean().optional().describe("Filter by enabled (true) or disabled (false) devices."),
-      },
-      outputSchema: toolEnvelopeSchema,
-      annotations: readOnlyToolAnnotations,
-      _meta: readOnlyOAuthMetadata,
-    },
-    ({ app_id, ...filters }) =>
-      handleTool(context, async () => {
-        const result = await context.client.get<{ total_count?: number }>(
-          `/app/${app_id}/devices`,
-          deviceQuery({ ...filters, page_size: 1 }),
-        );
-        if (typeof result.total_count !== "number") {
-          throw new Error("Bugfender API device response did not include total_count");
-        }
-        return ok(result.total_count);
-      }),
-  );
+  async function devices(id: string, input: DeviceInput) {
+    const query = await deviceQuery(input, async () => (await context.client.getJson("/api/app/{id}", { id }, {})).versions);
+    return context.client.getJson(listing.route, { id }, query);
+  }
+  server.registerTool("search_devices", {
+    title: "Search App Devices",
+    description: "Searches devices observed by a Bugfender app using device, platform, version, and custom-data filters.",
+    inputSchema: z.strictObject(search),
+    outputSchema: toolEnvelopeSchema,
+    annotations: readOnlyToolAnnotations,
+    _meta: readOnlyOAuthMetadata,
+  }, ({ app_id, ...input }) => handleTool(context, async () => {
+    const result = await devices(app_id, input);
+    return ok(result.devices, { next_cursor: result.next_cursor });
+  }));
+  server.registerTool("count_devices", {
+    title: "Count App Devices",
+    description: "Counts devices observed by a Bugfender app that match the supplied filters.",
+    inputSchema: z.strictObject(filters),
+    outputSchema: toolEnvelopeSchema,
+    annotations: readOnlyToolAnnotations,
+    _meta: readOnlyOAuthMetadata,
+  }, ({ app_id, ...input }) => handleTool(context, async () => {
+    const result = await devices(app_id, { ...input, page_size: 1 });
+    if (typeof result.total_count !== "number") throw new Error("Missing device count");
+    return ok(result.total_count);
+  }));
 }

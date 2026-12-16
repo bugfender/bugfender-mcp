@@ -1,9 +1,33 @@
+import type { paths } from "./api/backend.gen.js";
 import { saveConfig } from "./config.js";
 import { BugfenderApiError } from "./errors.js";
 import type { RuntimeConfig } from "./types.js";
 import { REQUEST_TIMEOUT_MS } from "./constants.js";
 import { paramsToSearch, parseRetryAfter, withJitter } from "./utils/http.js";
 import { tryParseJson } from "./utils/json.js";
+
+type ApiPath = Extract<keyof paths, `/api/${string}`>;
+type JsonGet = { responses: { 200: { content: { "application/json": unknown } } } };
+type GetPath = { [P in ApiPath]: paths[P] extends { get: JsonGet } ? P : never }[ApiPath];
+type Operation<P extends GetPath> = Extract<paths[P]["get"], JsonGet>;
+type Query<P extends GetPath> = NonNullable<Operation<P>["parameters"]["query"]>;
+type Params<P extends GetPath> = NonNullable<Operation<P>["parameters"]["path"]>;
+type OrEmpty<T> = [T] extends [never] ? Record<never, never> : T;
+export type ApiResponse<P extends GetPath> = Operation<P>["responses"][200]["content"]["application/json"];
+const statusRoute = "/api/app/{app_id}/issues-aggregation/{hash}";
+type StatusUpdate = paths[typeof statusRoute]["put"];
+const refreshRoute = "/api/mcp/refresh";
+type Refresh = paths[typeof refreshRoute]["post"];
+
+function apiPath(route: ApiPath, values: Record<string, unknown>) {
+  return route.slice("/api".length).replace(/\{([^}]+)\}/g, (_, key: string) => {
+    if (!Object.hasOwn(values, key)) throw new Error(`Missing path parameter: ${key}`);
+    // URL parsers normalize dot segments even when percent-encoded.
+    const value = String(values[key]);
+    if (!value || value === "." || value === "..") throw new Error(`Invalid path parameter: ${key}`);
+    return encodeURIComponent(value);
+  });
+}
 
 export class BugfenderClient {
   private readonly config: RuntimeConfig;
@@ -28,40 +52,30 @@ export class BugfenderClient {
     return Boolean(this.apiToken || this.refreshToken);
   }
 
-  async get<T>(path: string, query?: Record<string, unknown>, requireAuth = true): Promise<T> {
-    const search = query ? paramsToSearch(query).toString() : "";
-    return this.request<T>(search ? `${path}?${search}` : path, { method: "GET" }, requireAuth);
+  // A spread query must not bypass excess-key checking: the API rejects unknown parameters.
+  getJson<P extends GetPath, Q extends Record<string, unknown>>(
+    route: P,
+    params: OrEmpty<Params<NoInfer<P>>>,
+    query: Q & OrEmpty<Query<NoInfer<P>>> & Record<Exclude<keyof Q, keyof OrEmpty<Query<NoInfer<P>>>>, never>,
+  ): Promise<ApiResponse<P>> {
+    const path = apiPath(route, params);
+    const search = paramsToSearch(query).toString();
+    return this.#request(search ? `${path}?${search}` : path, { method: "GET" });
   }
 
-  async post<T>(path: string, body?: unknown, requireAuth = true): Promise<T> {
-    return this.request<T>(
-      path,
-      {
-        method: "POST",
-        body: body ? JSON.stringify(body) : undefined,
-      },
-      requireAuth,
-    );
+  async updateIssueStatus(path: StatusUpdate["parameters"]["path"], body: StatusUpdate["requestBody"]["content"]["application/json"]): Promise<void> {
+    await this.#request<StatusUpdate["responses"][200]["content"]["application/json"]>(apiPath(statusRoute, path), { method: "PUT", body: JSON.stringify(body) });
   }
 
-  async put<T>(path: string, body?: unknown, requireAuth = true): Promise<T> {
-    return this.request<T>(
-      path,
-      {
-        method: "PUT",
-        body: body ? JSON.stringify(body) : undefined,
-      },
-      requireAuth,
-    );
-  }
-
-  private async request<T>(path: string, init: RequestInit, requireAuth: boolean): Promise<T> {
-    if (requireAuth && !this.apiToken && !this.refreshToken) {
+  async #request<T>(path: string, init: RequestInit): Promise<T> {
+    if (!this.apiToken && !this.refreshToken) {
       throw new BugfenderApiError("Missing Bugfender token", 401, null);
     }
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const requestUrl = `${this.apiUrl}${path}`;
+    const requestUrl = `${this.apiUrl}${path}`;
+    let refreshAttempted = false;
+    let transientRetries = 0;
+    while (true) {
       const startedAt = performance.now();
       let response: Response;
       let text: string;
@@ -89,7 +103,8 @@ export class BugfenderClient {
         return body as T;
       }
 
-      if (response.status === 401 && requireAuth && this.refreshToken) {
+      if (response.status === 401 && !refreshAttempted && this.refreshToken) {
+        refreshAttempted = true;
         const refreshed = await this.tryRefreshToken();
         if (refreshed) {
           continue;
@@ -100,18 +115,17 @@ export class BugfenderClient {
         });
       }
 
-      const retryable = response.status === 429 || response.status >= 500;
-      if (retryable && attempt < 2) {
+      const retryable = init.method === "GET" && (response.status === 429 || response.status >= 500);
+      if (retryable && transientRetries < 2) {
         const retryAfter = response.headers.get("Retry-After");
-        const delay = parseRetryAfter(retryAfter) ?? withJitter(attempt === 0 ? 500 : 1500);
+        const delay = parseRetryAfter(retryAfter) ?? withJitter(transientRetries === 0 ? 500 : 1500);
+        transientRetries += 1;
         await new Promise((resolve) => setTimeout(resolve, delay));
         continue;
       }
 
       throw new BugfenderApiError(`Bugfender API request failed for ${path}`, response.status, body);
     }
-
-    throw new BugfenderApiError(`Bugfender API request failed for ${path}`, 500, null);
   }
 
   private buildHeaders(init: RequestInit): Headers {
@@ -133,13 +147,14 @@ export class BugfenderClient {
     }
 
     try {
-      const response = await fetch(`${this.apiUrl}/mcp/refresh`, {
+      const payload = { refresh_token: this.refreshToken } satisfies Refresh["requestBody"]["content"]["application/json"];
+      const response = await fetch(this.apiUrl + apiPath(refreshRoute, {}), {
         method: "POST",
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ refresh_token: this.refreshToken }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
 
@@ -149,8 +164,9 @@ export class BugfenderClient {
         return false;
       }
 
-      const nextApiToken = "api_token" in body && typeof body.api_token === "string" ? body.api_token : null;
-      const nextRefreshToken = "refresh_token" in body && typeof body.refresh_token === "string" ? body.refresh_token : null;
+      const tokens = body as Partial<Refresh["responses"][200]["content"]["application/json"]>;
+      const nextApiToken = typeof tokens.api_token === "string" ? tokens.api_token : null;
+      const nextRefreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token : null;
       if (!nextApiToken) {
         return false;
       }

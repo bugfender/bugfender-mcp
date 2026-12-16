@@ -1,5 +1,7 @@
 # Releasing
 
+`pnpm check` checks this checkout against its bundled API contract, not the live backend. The production contract workflow checks `/api/mcp-openapi.json` daily or on demand. A difference is reported separately from a failed compatibility check. Backend PRs changing the contract check MCP `main`, so merge the MCP generation scripts first.
+
 ## Hosted MCP release
 
 For Claude releases, complete [CLAUDE_RELEASE_CHECKLIST.md](./CLAUDE_RELEASE_CHECKLIST.md), including MCP Inspector validation and real custom-connector acceptance in Claude.ai and Claude Code.

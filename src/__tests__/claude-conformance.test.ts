@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createHostedHttpServer,
   type HostedHttpOptions,
@@ -123,6 +123,98 @@ describe("Claude remote connector conformance", () => {
     }
     for (const name of expectedWriteTools) {
       expect(byName.get(name)?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    }
+  });
+
+  it("describes adapted filters and log context as exposed by MCP", async () => {
+    const baseUrl = await start();
+    const response = await mcp(baseUrl, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    type Properties = Record<string, { description?: string }>;
+    const { result } = await response.json() as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: Properties } }> };
+    };
+    const schemas = new Map(result.tools.map(tool => [tool.name, tool.inputSchema.properties]));
+    const check = (tool: string, field: string, meaning: RegExp) => {
+      const description = schemas.get(tool)?.[field]?.description;
+      expect(description, `${tool}.${field}`).toMatch(meaning);
+      expect(description, `${tool}.${field}`).not.toMatch(/deprecated|\bquery\b|\btokens?\b/i);
+    };
+
+    for (const tool of ["list_issues", "get_issue_stats", "get_issue_device_stats"]) {
+      check(tool, "query", /title/i);
+      check(tool, "content", /body/i);
+    }
+    for (const tool of ["get_crash_stats", "get_crash_device_stats"]) {
+      check(tool, "title", /title/i);
+    }
+    check("count_logs", "text", /text/i);
+    check("count_logs", "level", /severity|level/i);
+    check("count_logs", "tags", /tags/i);
+    check("count_logs", "app_version", /version ID/i);
+    check("count_devices_with_logs", "text", /text/i);
+
+    const context = schemas.get("search_logs")?.include_context.description;
+    expect(context).toContain("pagination.anchor_index");
+    expect(context).toMatch(/data array/i);
+    expect(context).not.toMatch(/context\.(previous|next)/);
+  });
+
+  it("preserves surrounding logs and navigation metadata in search_logs", async () => {
+    const baseUrl = await start();
+    const data = [{ message: "before" }, { message: "payment failed" }, { message: "after" }];
+    const pagination = {
+      previous: "previous-page", next: "next-page", last: null,
+      anchor_index: 1,
+      search_results: { current: 1, total: 3, previous: null, next: "next-match" },
+    };
+    const fetch = globalThis.fetch.bind(globalThis);
+    let query: URLSearchParams | undefined;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.origin !== "https://api.test") return fetch(input, init);
+      query = url.searchParams;
+      return Promise.resolve(Response.json({ data, ...pagination, out_of_retention_period: false }));
+    });
+    try {
+      const response = await mcp(baseUrl, {
+        jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "search_logs", arguments: { app_id: "demo", include_context: true, text_highlight: "payment" } },
+      });
+      expect(query?.get("include_context")).toBe("true");
+      expect(query?.get("text_highlight")).toBe("payment");
+      expect(await response.json()).toMatchObject({
+        result: { isError: false, structuredContent: { ok: true, data, pagination } },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["new", "0"], ["open", "1"], ["in_progress", "2"], ["resolved", "3"],
+    ["closed", "4"], ["muted", "5"], ["invalid", "6"],
+  ])("sends plain title and body filters with numeric list_issues status %s", async (status, wireValue) => {
+    const baseUrl = await start();
+    const fetch = globalThis.fetch.bind(globalThis);
+    let query: URLSearchParams | undefined;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.origin !== "https://api.test") return fetch(input, init);
+      query = url.searchParams;
+      return Promise.resolve(Response.json({ data: [] }));
+    });
+    try {
+      const response = await mcp(baseUrl, { jsonrpc: "2.0", id: 3, method: "tools/call",
+        params: { name: "list_issues", arguments: { app_id: "demo", issue_status: status, query: "payment", content: "timed out" } } });
+      expect(await response.json()).toMatchObject({ result: { isError: false } });
+      expect(query?.getAll("status")).toEqual([wireValue]);
+      expect(query?.has("issue_status")).toBe(false);
+      expect(query?.get("title")).toBe("payment");
+      expect(query?.get("body")).toBe("timed out");
+      expect(query?.has("query")).toBe(false);
+      expect(query?.has("content")).toBe(false);
+    } finally {
+      spy.mockRestore();
     }
   });
 

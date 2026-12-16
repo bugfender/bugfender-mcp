@@ -3,6 +3,7 @@
 .DS_Store
 dist
 node_modules
+src/api/backend.gen.ts
 npm-debug.log*
 coverage
 *.tgz

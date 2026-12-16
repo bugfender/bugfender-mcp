@@ -22,6 +22,8 @@ describe("public MCP response normalization", () => {
       teams: [{
         id: 7,
         name: "Review Team",
+        current_user_role: "owner",
+        is_team_active: true,
         stripe_customer_id: "cus_private",
         plan: { price: 100 },
         apps: [{ key: "app-secret" }],
@@ -82,6 +84,7 @@ describe("public MCP response normalization", () => {
     const normalized = normalizeTeams([{
       id: 7,
       name: "Review Team",
+      current_user_role: "owner",
       is_team_active: true,
       stripe_customer_id: "cus_private",
       plan: { price: 100 },
@@ -90,7 +93,7 @@ describe("public MCP response normalization", () => {
         { id: 42, email: "review@example.com", role: "owner" },
         { id: 43, email: "other@example.com", role: "viewer" },
       ],
-    }], 42);
+    }], [{ team_id: 7 }, { team_id: 7 }, { team_id: 8 }]);
 
     expect(normalized).toEqual([{
       name: "Review Team",
@@ -103,10 +106,13 @@ describe("public MCP response normalization", () => {
 
   it("omits the ambiguous none role used for app-specific access", () => {
     expect(normalizeTeams([{
+      id: 7,
       name: "Shared Team",
+      current_user_role: "none",
+      is_team_active: true,
       apps: [{}],
       users: [{ id: 42, role: "none" }],
-    }], 42)).toEqual([{ name: "Shared Team", app_count: 1 }]);
+    }], [{ team_id: 7 }])).toEqual([{ name: "Shared Team", active: true, app_count: 1 }]);
   });
 
   it("sanitizes and truncates diagnostic text", () => {
@@ -122,18 +128,29 @@ describe("public MCP response normalization", () => {
     expect(sanitized.endsWith("…")).toBe(true);
   });
 
+  it("preserves counts from the backend's fallback daily summary", () => {
+    expect(normalizeAppSummary({
+      app_name: "Demo", date: "2026-01-02", active_devices: 0, sessions: 2, logs: 0,
+      issues: 0, crashes: 0, feedback: 0, top_issues: [], top_crashes: [], top_feedback: [],
+    })).toMatchObject({
+      App: "Demo", ActiveDevices: 0, Sessions: 2, Logs: 0, TopCrashes: [],
+    });
+  });
+
   it("normalizes daily summaries and sanitizes crash titles", () => {
     expect(normalizeAppSummary({
       App: "Sample App",
+      PublicAppID: "demo",
+      Trends: {},
+      Errors: 0,
       ActiveDevices: 3,
       Crashes: 1,
       Feedback: 0,
       Issues: 0,
       Logs: 10,
-      Sessions: 2,
       Internal: "private",
       TopCrashes: [{ Title: "Failure for user@example.com", Count: 1, Debug: "private" }],
-      TopFeedback: [],
+      TopFeedback: null,
       TopIssues: [],
     })).toEqual({
       App: "Sample App",
@@ -142,7 +159,7 @@ describe("public MCP response normalization", () => {
       Feedback: 0,
       Issues: 0,
       Logs: 10,
-      Sessions: 2,
+      Sessions: undefined,
       TopCrashes: [{ Title: "Failure for [REDACTED_EMAIL]", Count: 1 }],
       TopFeedback: [],
       TopIssues: [],

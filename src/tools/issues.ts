@@ -1,3 +1,4 @@
+import { namedIssueEnum, operation } from "../api/operation.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { handleTool, ok } from "../envelope.js";
@@ -7,72 +8,73 @@ import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } fr
 import { normalizeEndDate, normalizeStartDate } from "../utils/date.js";
 import { clampPageSize } from "../utils/pagination.js";
 
-const issueTypeByName: Record<string, string> = {
-  issue: "0",
-  crash: "1",
-  feedback: "2",
-  "user feedback": "2",
-};
+const summary = operation("/api/app/{app_id}/issues-aggregation/summary");
+const stats = operation("/api/app/{app_id}/issues-aggregation/stats");
+const deviceStats = operation("/api/app/{app_id}/issues-aggregation/device-stats");
+const detail = operation("/api/app/{app_id}/issues-aggregation/{hash}");
+const affected = operation("/api/app/{app_id}/issues-aggregation/{hash}/devices");
+const mutation = operation("/api/app/{app_id}/issues-aggregation/{hash}", "put");
 
-const issueStatusByName: Record<string, number> = {
-  new: 0,
-  open: 1,
-  in_progress: 2,
-  resolved: 3,
-  closed: 4,
-  muted: 5,
-  invalid: 6,
-};
+export const issueTypes = namedIssueEnum("schema.IssueType");
+const statuses = namedIssueEnum("schema.IssueStatus");
+const { hash: issue_id, ...detailFields } = detail.fields;
 
-function normalizeIssueStatus(value: string): number {
-  const trimmed = value.trim().toLowerCase();
-  if (/^\d+$/.test(trimmed)) {
-    return Number(trimmed);
-  }
-
-  const status = issueStatusByName[trimmed];
-  if (status === undefined) {
-    throw new Error(`Invalid issue status: ${value}. Use one of: ${Object.keys(issueStatusByName).join(", ")}`);
-  }
-
-  return status;
+function groupFields<T extends typeof summary.fields | typeof stats.fields | typeof deviceStats.fields>(fields: T) {
+  const { issue_type, status, title, body, query: _query, app_version, ...rest } = fields;
+  return { ...rest, type: issueTypes.input.optional().describe("Filter by issue group type."),
+    issue_status: statuses.input.optional().describe("Filter by issue status."),
+    query: title.describe("Plain text to search for in issue titles."),
+    content: body.describe("Plain text to search for in the issue body."),
+    version: z.number().int().optional().describe("App version ID, sent as a backend version filter."),
+  };
 }
 
-function normalizeIssueType(value?: string): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  const trimmed = value.trim().toLowerCase();
-  if (/^\d+$/.test(trimmed)) {
-    return trimmed;
-  }
-
-  return issueTypeByName[trimmed];
-}
-
-function buildIssuesAggregationQuery(args: {
+type IssueFilters = {
   type?: string;
   issue_status?: string;
-  date_range_start?: string;
-  date_range_end?: string;
   query?: string;
   content?: string;
   version?: number;
-  page_size?: number;
-  page?: number;
+};
+
+function issueFilters<T extends IssueFilters>({ type, issue_status, query, content, version, ...wire }: T) {
+  return { ...wire, issue_type: type === undefined ? undefined : issueTypes.value(type),
+    status: issue_status === undefined ? undefined : statuses.value(issue_status),
+    title: query, body: content, app_version: version?.toString() };
+}
+
+function listIssuesQuery(args: IssueFilters & {
+  date_range_start?: string; date_range_end?: string; page_size?: number; page?: number;
 }) {
   return {
-    issue_type: normalizeIssueType(args.type),
-    status: args.issue_status,
+    ...issueFilters(args),
     date_range_start: normalizeStartDate(args.date_range_start),
     date_range_end: normalizeEndDate(args.date_range_end),
-    title: args.query,
-    body: args.content,
-    app_version: args.version,
     page_size: clampPageSize(args.page_size),
     page: args.page,
   };
+}
+
+export function issueStatsQuery(args: IssueFilters & {
+  date_range_start: string; date_range_end: string; hash?: string;
+}) {
+  const start = normalizeStartDate(args.date_range_start);
+  const end = normalizeEndDate(args.date_range_end);
+  if (!start || !end) throw new Error("Issue statistics require both start and end dates");
+  return { ...issueFilters(args), date_range_start: start, date_range_end: end, hash: args.hash };
+}
+
+async function issuePage(context: ServerContext, app_id: string, args: Parameters<typeof listIssuesQuery>[0]) {
+  const result = await context.client.getJson(summary.route, { app_id }, listIssuesQuery(args));
+  return ok(result.data ?? [], {
+    out_of_retention_period: result.out_of_retention_period,
+    current_page: result.pagination?.current_page,
+    page_size: result.pagination?.page_size,
+    total_pages: result.pagination?.total_pages,
+    total_items: result.pagination?.total_items,
+    has_next_page: result.pagination?.has_next_page,
+    has_prev_page: result.pagination?.has_prev_page,
+  });
 }
 
 export function registerIssueTools(server: McpServer, context: ServerContext): void {
@@ -81,47 +83,16 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "List Issue Groups",
       description: "Lists issue, crash, or feedback groups for an app with status, date, content, and version filters.",
-      inputSchema: {
-        app_id: z.string().describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-        type: z.enum(["issue", "crash", "feedback"]).optional().describe("Filter by issue group type."),
-        issue_status: z.enum(["new", "open", "in_progress", "resolved", "closed", "muted", "invalid"]).optional().describe("Filter by issue status."),
-        date_range_start: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T00:00:00Z)"),
-        date_range_end: z.string().optional().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)"),
-        query: z.string().optional().describe("Filter by issue title text."),
-        content: z.string().optional().describe("Filter by issue body/content text."),
-        version: z.number().int().optional().describe("Filter by app version ID."),
-        page_size: z.number().int().positive().optional().describe("Number of issue groups per page, capped by the server maximum."),
-        page: z.number().int().positive().optional().describe("One-based result page to return."),
-      },
+      inputSchema: z.strictObject({
+        ...groupFields(summary.fields),
+        page_size: summary.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive"),
+        page: summary.fields.page.refine(n => n === undefined || n > 0, "Must be positive"),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    (args) =>
-      handleTool(context, async () => {
-        const result = await context.client.get<{
-          data?: unknown[];
-          out_of_retention_period?: boolean;
-          pagination?: {
-            current_page?: number;
-            page_size?: number;
-            total_items?: number;
-            total_pages?: number;
-            has_next_page?: boolean;
-            has_prev_page?: boolean;
-          };
-        }>(`/app/${args.app_id}/issues-aggregation/summary`, buildIssuesAggregationQuery(args));
-
-        return ok(result.data ?? [], {
-          out_of_retention_period: result.out_of_retention_period,
-          current_page: result.pagination?.current_page,
-          page_size: result.pagination?.page_size,
-          total_pages: result.pagination?.total_pages,
-          total_items: result.pagination?.total_items,
-          has_next_page: result.pagination?.has_next_page,
-          has_prev_page: result.pagination?.has_prev_page,
-        });
-      }),
+    ({ app_id, ...args }) => handleTool(context, () => issuePage(context, app_id, args)),
   );
 
   server.registerTool(
@@ -129,21 +100,16 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "Get Issue Details",
       description: "Returns full details for one issue group within an optional date range.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        issue_id: z.string().describe("Issue group hash returned by list_issues."),
-        date_range_start: z.string().optional().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-      },
+      inputSchema: z.strictObject({ ...detailFields, issue_id }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    ({ app_id, issue_id, date_range_start, date_range_end }) =>
+    ({ app_id, issue_id, date_range_start, date_range_end, ...query }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/${issue_id}`, {
-            date_range_start: normalizeStartDate(date_range_start),
+          await context.client.getJson(detail.route, { app_id, hash: issue_id }, {
+            ...query, date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),
           }),
         ),
@@ -155,11 +121,11 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "Update Issue Status",
       description: "Changes an issue group's status to new, open, in progress, resolved, closed, muted, or invalid.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        issue_id: z.string().describe("Issue group hash returned by list_issues or get_issue."),
-        status: z.enum(["new", "open", "in_progress", "resolved", "closed", "muted", "invalid"]).describe("New issue status."),
-      },
+      inputSchema: z.strictObject({
+        app_id: mutation.fields.app_id,
+        issue_id: mutation.fields.hash,
+        status: statuses.input.describe("New issue status."),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: {
         readOnlyHint: false,
@@ -171,8 +137,8 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     },
     ({ app_id, issue_id, status }) =>
       handleTool(context, async () => {
-        await context.client.put(`/app/${app_id}/issues-aggregation/${issue_id}`, {
-          status: normalizeIssueStatus(status),
+        await context.client.updateIssueStatus({ app_id, hash: issue_id }, {
+          status: statuses.value(status),
         });
         return ok({ app_id, issue_id, status: status.trim().toLowerCase() });
       }, [MCP_ISSUES_WRITE_SCOPE]),
@@ -183,48 +149,18 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "List User Feedback",
       description: "Lists user-feedback issue groups for an app and optional date range.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        date_range_start: z.string().optional().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-        page_size: z.number().int().positive().optional().describe("Number of feedback groups per page, capped by the server maximum."),
-        page: z.number().int().positive().optional().describe("One-based result page to return."),
-      },
+      inputSchema: z.strictObject({
+        app_id: summary.fields.app_id,
+        date_range_start: summary.fields.date_range_start,
+        date_range_end: summary.fields.date_range_end,
+        page_size: summary.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive"),
+        page: summary.fields.page.refine(n => n === undefined || n > 0, "Must be positive"),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    ({ app_id, date_range_start, date_range_end, page_size, page }) =>
-      handleTool(context, async () => {
-        const result = await context.client.get<{
-          data?: unknown[];
-          out_of_retention_period?: boolean;
-          pagination?: {
-            current_page?: number;
-            page_size?: number;
-            total_items?: number;
-            total_pages?: number;
-            has_next_page?: boolean;
-            has_prev_page?: boolean;
-          };
-        }>(`/app/${app_id}/issues-aggregation/summary`, {
-          issue_type: "2",
-          date_range_start: normalizeStartDate(date_range_start),
-          date_range_end: normalizeEndDate(date_range_end),
-          page_size: clampPageSize(page_size),
-          page,
-        });
-
-        return ok(result.data ?? [], {
-          out_of_retention_period: result.out_of_retention_period,
-          current_page: result.pagination?.current_page,
-          page_size: result.pagination?.page_size,
-          total_pages: result.pagination?.total_pages,
-          total_items: result.pagination?.total_items,
-          has_next_page: result.pagination?.has_next_page,
-          has_prev_page: result.pagination?.has_prev_page,
-        });
-      }),
+    ({ app_id, ...args }) => handleTool(context, () => issuePage(context, app_id, { ...args, type: "feedback" })),
   );
 
   server.registerTool(
@@ -232,30 +168,16 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "Get Issue Statistics",
       description: "Returns aggregate statistics for issue groups matching the supplied filters.",
-      inputSchema: {
-        app_id: z.string().describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-        date_range_start: z.string().describe("ISO 8601 datetime string (e.g. 2026-04-21T00:00:00Z)"),
-        date_range_end: z.string().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)"),
-        type: z.enum(["issue", "crash", "feedback"]).optional().describe("Filter by issue group type."),
-        issue_status: z.enum(["new", "open", "in_progress", "resolved", "closed", "muted", "invalid"]).optional().describe("Filter by issue status."),
-        query: z.string().optional().describe("Filter by issue title text."),
-        content: z.string().optional().describe("Filter by issue body/content text."),
-        version: z.number().int().optional().describe("Filter by app version ID."),
-        hash: z.string().optional().describe("Filter to a specific issue hash."),
-      },
+      inputSchema: z.strictObject({
+        ...groupFields(stats.fields),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    (args) =>
+    ({ app_id, ...args }) =>
       handleTool(context, async () => {
-        const { app_id, hash, ...filters } = args;
-        return ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/stats`, {
-            ...buildIssuesAggregationQuery(filters),
-            hash,
-          }),
-        );
+        return ok(await context.client.getJson(stats.route, { app_id }, issueStatsQuery(args)));
       }),
   );
 
@@ -264,30 +186,16 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "Get Issue Device Statistics",
       description: "Returns device-model and operating-system statistics for matching issue groups.",
-      inputSchema: {
-        app_id: z.string().describe("The public app ID (e.g. 5X3c4veRGV) from list_apps"),
-        date_range_start: z.string().describe("ISO 8601 datetime string (e.g. 2026-04-21T00:00:00Z)"),
-        date_range_end: z.string().describe("ISO 8601 datetime string (e.g. 2026-04-28T23:59:59Z)"),
-        type: z.enum(["issue", "crash", "feedback"]).optional().describe("Filter by issue group type."),
-        issue_status: z.enum(["new", "open", "in_progress", "resolved", "closed", "muted", "invalid"]).optional().describe("Filter by issue status."),
-        query: z.string().optional().describe("Filter by issue title text."),
-        content: z.string().optional().describe("Filter by issue body/content text."),
-        version: z.number().int().optional().describe("Filter by app version ID."),
-        hash: z.string().optional().describe("Filter to a specific issue hash."),
-      },
+      inputSchema: z.strictObject({
+        ...groupFields(deviceStats.fields),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
     },
-    (args) =>
+    ({ app_id, ...args }) =>
       handleTool(context, async () => {
-        const { app_id, hash, ...filters } = args;
-        return ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/device-stats`, {
-            ...buildIssuesAggregationQuery(filters),
-            hash,
-          }),
-        );
+        return ok(await context.client.getJson(deviceStats.route, { app_id }, issueStatsQuery(args)));
       }),
   );
 
@@ -296,20 +204,11 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     {
       title: "List Devices Affected by an Issue",
       description: "Lists devices affected by one issue group with date, device, OS, version, sorting, and pagination filters.",
-      inputSchema: {
-        app_id: z.string().describe("Public app ID returned by list_apps."),
-        hash: z.string().describe("Issue group hash returned by list_issues or get_issue."),
-        date_range_start: z.string().optional().describe("Inclusive start as an ISO 8601 datetime."),
-        date_range_end: z.string().optional().describe("Inclusive end as an ISO 8601 datetime."),
-        device_model: z.string().optional().describe("Filter by device model."),
-        device_udid: z.string().optional().describe("Filter by device UDID returned by search_devices."),
-        os_version: z.string().optional().describe("Filter by operating-system version."),
-        device_name: z.string().optional().describe("Filter by device name."),
-        app_version: z.string().optional().describe("Filter by app version."),
-        order: z.string().optional().describe("Sort expression supported by the Bugfender API."),
-        page_size: z.number().int().positive().optional().describe("Number of devices per page, capped by the server maximum."),
-        page: z.number().int().positive().optional().describe("One-based result page to return."),
-      },
+      inputSchema: z.strictObject({
+        ...affected.fields,
+        page_size: affected.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive"),
+        page: affected.fields.page.refine(n => n === undefined || n > 0, "Must be positive"),
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,
@@ -317,7 +216,7 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     ({ app_id, hash, date_range_start, date_range_end, page_size, ...filters }) =>
       handleTool(context, async () =>
         ok(
-          await context.client.get(`/app/${app_id}/issues-aggregation/${hash}/devices`, {
+          await context.client.getJson(affected.route, { app_id, hash }, {
             ...filters,
             date_range_start: normalizeStartDate(date_range_start),
             date_range_end: normalizeEndDate(date_range_end),

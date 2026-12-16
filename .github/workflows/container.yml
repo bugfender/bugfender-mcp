@@ -1,10 +1,9 @@
-name: Container and deploy hosted MCP
+name: MCP CI and deployment
 
 on:
   push:
     branches:
       - main
-      - feat/bf-codex-plugin
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -31,7 +30,7 @@ env:
   IMAGE_NAME: bugfender/bugfender-mcp
 
 jobs:
-  validate:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,8 +61,8 @@ jobs:
           exit 1
 
   publish:
-    if: github.event_name != 'pull_request'
-    needs: validate
+    if: github.event_name != 'pull_request' && (inputs.deploy_environment != 'production' || github.ref == 'refs/heads/main')
+    needs: check
     runs-on: ubuntu-latest
     outputs:
       image_tag: ${{ steps.image.outputs.tag }}
@@ -87,7 +86,7 @@ jobs:
           sbom: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.image.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy_environment == 'production') && format('{0}/{1}:latest', env.REGISTRY, env.IMAGE_NAME) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
