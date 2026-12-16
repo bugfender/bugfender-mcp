@@ -72,8 +72,10 @@ export class BugfenderClient {
       throw new BugfenderApiError("Missing Bugfender token", 401, null);
     }
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const requestUrl = `${this.apiUrl}${path}`;
+    const requestUrl = `${this.apiUrl}${path}`;
+    let refreshAttempted = false;
+    let transientRetries = 0;
+    while (true) {
       const startedAt = performance.now();
       let response: Response;
       let text: string;
@@ -101,7 +103,8 @@ export class BugfenderClient {
         return body as T;
       }
 
-      if (response.status === 401 && attempt === 0 && this.refreshToken) {
+      if (response.status === 401 && !refreshAttempted && this.refreshToken) {
+        refreshAttempted = true;
         const refreshed = await this.tryRefreshToken();
         if (refreshed) {
           continue;
@@ -113,17 +116,16 @@ export class BugfenderClient {
       }
 
       const retryable = init.method === "GET" && (response.status === 429 || response.status >= 500);
-      if (retryable && attempt < 2) {
+      if (retryable && transientRetries < 2) {
         const retryAfter = response.headers.get("Retry-After");
-        const delay = parseRetryAfter(retryAfter) ?? withJitter(attempt === 0 ? 500 : 1500);
+        const delay = parseRetryAfter(retryAfter) ?? withJitter(transientRetries === 0 ? 500 : 1500);
+        transientRetries += 1;
         await new Promise((resolve) => setTimeout(resolve, delay));
         continue;
       }
 
       throw new BugfenderApiError(`Bugfender API request failed for ${path}`, response.status, body);
     }
-
-    throw new BugfenderApiError(`Bugfender API request failed for ${path}`, 500, null);
   }
 
   private buildHeaders(init: RequestInit): Headers {

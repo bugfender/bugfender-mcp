@@ -27,7 +27,13 @@ export function registerLogTools(
   server.registerTool("search_logs", {
     title: "Search Bugfender Logs",
     description: "Searches an app's remote logs by text, device, time, severity, tags, or app version.",
-    inputSchema: z.strictObject({ ...logs.fields, ...dates }),
+    inputSchema: z.strictObject({
+      ...logs.fields,
+      ...dates,
+      include_context: logs.fields.include_context.describe(
+        "Include surrounding pages in the same data array. When present, pagination.anchor_index is the zero-based index where the requested page starts.",
+      ),
+    }),
     outputSchema: toolEnvelopeSchema,
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
@@ -51,6 +57,8 @@ export function registerLogTools(
         previous: result.previous,
         next: result.next,
         last: result.last,
+        anchor_index: result.anchor_index,
+        search_results: result.search_results,
       });
     }),
   );
@@ -62,8 +70,13 @@ export function registerLogTools(
       description: "Counts an app's logs matching text, device, time, severity, tags, or app-version filters.",
       // The count handler does not implement every filter declared by the shared log query DTO.
       inputSchema: z.strictObject({
-        app_id: count.fields.app_id, text: count.fields.text, device_udid: count.fields.device_udid,
-        ...dates, level: count.fields.level, tags: count.fields.tags, app_version: count.fields.app_version,
+        app_id: count.fields.app_id,
+        text: count.fields.text.describe("Text to search for in log messages."),
+        device_udid: count.fields.device_udid,
+        ...dates,
+        level: count.fields.level.describe("Minimum log severity. From most to least severe, the levels are Fatal (5), Error (2), Warning (1), Info (4), Debug (0), Trace (3)."),
+        tags: count.fields.tags.describe("Log tags to filter by, such as ERROR or NETWORK."),
+        app_version: count.fields.app_version.describe("App version ID returned by list_app_versions."),
       }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
@@ -87,7 +100,11 @@ export function registerLogTools(
     {
       title: "Count Devices with Matching Logs",
       description: "Counts distinct devices whose logs contain text during an optional date range.",
-      inputSchema: z.strictObject({ app_id: countDevices.fields.app_id, text: countDevices.fields.text.nonoptional(), ...dates }),
+      inputSchema: z.strictObject({
+        app_id: countDevices.fields.app_id,
+        text: countDevices.fields.text.nonoptional().describe("Text that must appear in a device's logs."),
+        ...dates,
+      }),
       outputSchema: toolEnvelopeSchema,
       annotations: readOnlyToolAnnotations,
       _meta: readOnlyOAuthMetadata,

@@ -23,7 +23,8 @@ function groupFields<T extends typeof summary.fields | typeof stats.fields | typ
   const { issue_type, status, title, body, query: _query, app_version, ...rest } = fields;
   return { ...rest, type: issueTypes.input.optional().describe("Filter by issue group type."),
     issue_status: statuses.input.optional().describe("Filter by issue status."),
-    query: title, content: body,
+    query: title.describe("Plain text to search for in issue titles."),
+    content: body.describe("Plain text to search for in the issue body."),
     version: z.number().int().optional().describe("App version ID, sent as a backend version filter."),
   };
 }

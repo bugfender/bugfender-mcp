@@ -159,6 +159,32 @@ describe("BugfenderClient", () => {
       expect(refreshUrl).toBe("https://api.test/mcp/refresh");
     });
 
+    it.each([{ statuses: [429] }, { statuses: [503, 429] }])("refreshes on 401 after $statuses", async ({ statuses }) => {
+      for (const status of statuses) {
+        fetchSpy.mockResolvedValueOnce(jsonResponse({}, status, { "Retry-After": "0" }));
+      }
+      fetchSpy
+        .mockResolvedValueOnce(jsonResponse({}, 401))
+        .mockResolvedValueOnce(jsonResponse({ api_token: "new_api" }))
+        .mockResolvedValueOnce(jsonResponse({ public_id: "me" }));
+
+      await expect(makeClient().getJson("/api/me", {}, {})).resolves.toEqual({ public_id: "me" });
+      expect(fetchSpy.mock.calls.at(-2)?.[0]).toBe("https://api.test/mcp/refresh");
+      const [url, init] = fetchSpy.mock.calls.at(-1)!;
+      expect(url).toBe("https://api.test/me");
+      expect(init.headers.get("Authorization")).toBe("Bearer new_api");
+    });
+
+    it("stops after one refresh if the new token also returns 401", async () => {
+      fetchSpy
+        .mockResolvedValueOnce(jsonResponse({}, 401))
+        .mockResolvedValueOnce(jsonResponse({ api_token: "new_api" }))
+        .mockResolvedValueOnce(jsonResponse({}, 401));
+
+      await expect(makeClient().getJson("/api/me", {}, {})).rejects.toMatchObject({ status: 401 });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    });
+
     it("calls persistTokens (saveConfig) after successful refresh", async () => {
       const { saveConfig } = await import("../config.js");
       fetchSpy
