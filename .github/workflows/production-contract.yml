@@ -1,35 +1,73 @@
-name: Check deployed API contract
+name: Sync deployed API contract
 
 on:
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
 
+concurrency: sync-production-contract
+
 permissions:
   contents: read
 
 jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      snapshot: ${{ steps.pr.outputs.pull-request-head-sha }}
+      pr: ${{ steps.pr.outputs.pull-request-url }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch and validate the production MCP contract
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 30 \
+            https://app.bugfender.com/api/mcp-openapi.json -o "$RUNNER_TEMP/contract.json"
+          jq -se 'length == 1 and (.[0] | (.openapi | startswith("3.1.")) and
+            (.paths | type == "object" and length > 0) and
+            all(.. | objects | select(has("$ref")); .["$ref"] | startswith("#/")))' \
+            "$RUNNER_TEMP/contract.json" >/dev/null
+          cp -f "$RUNNER_TEMP/contract.json" src/api/backend.openapi.json
+      - name: Create or update the snapshot pull request
+        id: pr
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: bot/sync-api-contract
+          delete-branch: true
+          add-paths: src/api/backend.openapi.json
+          commit-message: 'chore: sync Bugfender API contract'
+          title: 'chore: sync Bugfender API contract'
+          body: |
+            Synchronize the MCP snapshot with the [deployed API contract](https://app.bugfender.com/api/mcp-openapi.json).
+
+            Review **Files changed** for the JSON diff. Select **Approve workflows to run** to start PR checks.
+      - name: Report synchronization result
+        env:
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+        run: |
+          if [ -n "$PR_URL" ]; then
+            echo "[Review the snapshot diff]($PR_URL/files)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Production matches the bundled snapshot." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Test even breaking snapshots without giving the build a write token.
   compatibility:
+    needs: sync
+    if: needs.sync.outputs.pr != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.sync.outputs.snapshot }}
           persist-credentials: false
-      - name: Fetch and compare the production MCP contract
-        run: |
-          curl --fail --silent --show-error --retry 2 --max-time 30 \
-            https://app.bugfender.com/api/mcp-openapi.json -o "$RUNNER_TEMP/contract.json"
-          jq -e '(.openapi | startswith("3.1.")) and (.paths | length > 0) and
-            all(.. | objects | select(has("$ref")); .["$ref"] | startswith("#/"))' \
-            "$RUNNER_TEMP/contract.json" >/dev/null
-          if cmp -s src/api/backend.openapi.json "$RUNNER_TEMP/contract.json"; then
-            echo "Production matches the bundled snapshot." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::Production differs from the bundled snapshot. Review the API changes."
-            echo "Production differs from the bundled snapshot. See DEVELOPMENT.md to refresh it." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          cp -f "$RUNNER_TEMP/contract.json" src/api/backend.openapi.json
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -38,3 +76,26 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm check
       - run: pnpm test
+
+  # The scheduled run belongs to main, not the snapshot commit reviewed in the PR.
+  report:
+    needs: [sync, compatibility]
+    if: always() && needs.sync.outputs.pr != '' && needs.sync.outputs.snapshot != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      statuses: write
+    steps:
+      - name: Show compatibility on the snapshot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.sync.outputs.snapshot }}
+          RESULT: ${{ needs.compatibility.result }}
+        run: |
+          case "$RESULT" in
+            success|failure) state="$RESULT" ;;
+            *) state=error ;;
+          esac
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f context='MCP contract compatibility' -f state="$state" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
