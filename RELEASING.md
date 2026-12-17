@@ -1,6 +1,6 @@
 # Releasing
 
-`pnpm check` checks this checkout against its bundled API contract, not the live backend. The production contract workflow checks `/api/mcp-openapi.json` daily or on demand. A difference is reported separately from a failed compatibility check. Backend PRs changing the contract check MCP `main`, so merge the MCP generation scripts first.
+`pnpm check` uses the bundled snapshot. **Sync deployed API contract** runs daily or manually on `main`. When production differs, it opens or updates one snapshot PR and checks compatibility automatically. Review the JSON under **Files changed**, select **Approve workflows to run** if prompted, then merge manually once CI passes. The bot resets its branch on each sync, so make any MCP fixes on a separate branch.
 
 ## Hosted MCP release
 
