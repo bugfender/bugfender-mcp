@@ -3768,6 +3768,20 @@
         },
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "OAuthAccessCode": {
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "/auth/authorize",
+            "scopes": {
+              "all": "Provides access to all of user's resources"
+            },
+            "tokenUrl": "/auth/token"
+          }
+        },
+        "type": "oauth2"
+      }
     }
   },
   "externalDocs": {
@@ -4434,16 +4448,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "oneOf": [
-                  {
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/IssuesAggregationStatusUpdateRequest",
-                    "description": "New status",
-                    "summary": "request"
-                  }
-                ]
+                "$ref": "#/components/schemas/IssuesAggregationStatusUpdateRequest",
+                "description": "New status",
+                "summary": "request"
               }
             }
           },
@@ -4696,19 +4703,22 @@
         ],
         "requestBody": {
           "content": {
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "title": "file",
-                "type": "file"
-              }
-            },
             "multipart/form-data": {
               "schema": {
+                "properties": {
+                  "file": {
+                    "description": "Binary encoded file contents",
+                    "format": "binary",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
                 "type": "object"
               }
             }
           },
-          "description": "Binary encoded file contents",
           "required": true
         },
         "responses": {
@@ -8302,16 +8312,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "oneOf": [
-                  {
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/MCPRefreshRequest",
-                    "description": "Refresh token",
-                    "summary": "request"
-                  }
-                ]
+                "$ref": "#/components/schemas/MCPRefreshRequest",
+                "description": "Refresh token",
+                "summary": "request"
               }
             }
           },
@@ -8394,31 +8397,32 @@
         ],
         "requestBody": {
           "content": {
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "title": "version",
-                    "type": "string"
-                  },
-                  {
-                    "title": "build",
-                    "type": "string"
-                  },
-                  {
-                    "title": "file",
-                    "type": "file"
-                  }
-                ]
-              }
-            },
             "multipart/form-data": {
               "schema": {
+                "properties": {
+                  "build": {
+                    "description": "Build for which to store symbols",
+                    "type": "string"
+                  },
+                  "file": {
+                    "description": "Binary encoded symbols file contents",
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "Version for which to store symbols",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "build",
+                  "file"
+                ],
                 "type": "object"
               }
             }
           },
-          "description": "Version for which to store symbols | Build for which to store symbols | Binary encoded symbols file contents",
           "required": true
         },
         "responses": {
@@ -8544,41 +8548,45 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "oneOf": [
-                  {
+                "properties": {
+                  "client_id": {
+                    "description": "Client ID. Required if not supplied through `Authorization` header.",
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "description": "Client Secret. Required if not supplied through `Authorization` header.",
+                    "type": "string"
+                  },
+                  "code": {
+                    "description": "Code used for Authorization Code flow. Required if `grant_type: authorization_code`.",
+                    "type": "string"
+                  },
+                  "grant_type": {
+                    "description": "Type of grant to check for.",
                     "enum": [
                       "authorization_code",
                       "refresh_token",
                       "client_credentials"
                     ],
-                    "title": "grant_type",
                     "type": "string"
                   },
-                  {
-                    "title": "code",
+                  "redirect_uri": {
+                    "description": "Redirect URI used for Authorization Code flow.",
                     "type": "string"
                   },
-                  {
-                    "title": "redirect_uri",
-                    "type": "string"
-                  },
-                  {
-                    "title": "client_id",
-                    "type": "string"
-                  },
-                  {
-                    "title": "client_secret",
-                    "type": "string"
-                  },
-                  {
-                    "title": "refresh_token",
+                  "refresh_token": {
+                    "description": "Access Token to refresh. Required if `grant_type: refresh_token`.",
                     "type": "string"
                   }
-                ]
+                },
+                "required": [
+                  "grant_type"
+                ],
+                "type": "object"
               }
             }
           },
-          "description": "Type of grant to check for. | Code used for Authorization Code flow. Required if `grant_type: authorization_code`. | Redirect URI used for Authorization Code flow. | Client ID. Required if not supplied through `Authorization` header. | Client Secret. Required if not supplied through `Authorization` header. | Access Token to refresh. Required if `grant_type: refresh_token`."
+          "required": true
         },
         "responses": {
           "200": {
