@@ -77,6 +77,27 @@ async function mcp(baseUrl: string, body: unknown, authorization = "Bearer claud
   });
 }
 
+async function callWithApi(name: string, args: Record<string, unknown>, respond: (query: URLSearchParams) => Response) {
+  const baseUrl = await start();
+  const realFetch = globalThis.fetch.bind(globalThis);
+  const queries: Record<string, string>[] = [];
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.origin !== "https://api.test") return realFetch(input, init);
+    queries.push(Object.fromEntries(url.searchParams));
+    return respond(url.searchParams);
+  });
+  try {
+    const response = await mcp(baseUrl, {
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name, arguments: { app_id: "demo", ...args } },
+    });
+    return { queries, result: (await response.json()).result };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 afterEach(async () => {
   await Promise.allSettled(servers.splice(0).map((server) => server.shutdown()));
 });
@@ -159,68 +180,91 @@ describe("Claude remote connector conformance", () => {
     expect(context).not.toMatch(/context\.(previous|next)/);
   });
 
-  it.each(["count_devices", "search_devices"])("supports legacy iOS filtering in %s", async name => {
-    const baseUrl = await start();
-    const realFetch = globalThis.fetch.bind(globalThis);
-    const queries: URLSearchParams[] = [];
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input.toString());
-      if (url.origin !== "https://api.test") return realFetch(input, init);
-      queries.push(url.searchParams);
-      if (url.searchParams.has("query")) return Response.json({}, { status: 400 });
-      return Response.json({ devices: [{ model: "demo" }], total_count: 7, next_cursor: "more" });
+  it.each([undefined, "last_active"])("preserves unfiltered device activity sorting with order=%s", async order => {
+    const { queries, result } = await callWithApi("search_devices", { order, page_size: 50 }, query => {
+      if (query.get("order") === "last_active") return Response.json({}, { status: 400 });
+      return Response.json({ devices: [{ model: "recent" }], next_cursor: "more" });
     });
-    try {
-      const args = name === "search_devices" ? { order: "last_active", page_size: 50 } : {};
-      const response = await mcp(baseUrl, {
-        jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name, arguments: { app_id: "demo", os_name: "iOS", ...args } },
-      });
-      expect(queries).toHaveLength(2);
-      expect(Object.fromEntries(queries[1])).toEqual({
-        format: "json", os_name: "iOS", page_size: name === "search_devices" ? "50" : "1",
-        ...(name === "search_devices" ? { order: "seen" } : {}),
-      });
-      expect((await response.json()).result.structuredContent.data).toEqual(
-        name === "search_devices" ? [{ model: "demo" }] : 7,
-      );
-    } finally {
-      spy.mockRestore();
-    }
+    expect(queries).toEqual([
+      { format: "json", page_size: "50", order: "last_active" },
+      { format: "json", page_size: "50", order: "seen" },
+    ]);
+    expect(result.structuredContent).toMatchObject({ data: [{ model: "recent" }], pagination: { next_cursor: "more" } });
   });
 
-  it.each([undefined, true, false])("preserves log navigation with include_last=%s", async include_last => {
-    const baseUrl = await start();
-    const data = [{ message: "before" }, { message: "payment failed" }, { message: "after" }];
-    const pagination = {
-      previous: "previous-page", next: "next-page", last: "last-page",
-      anchor_index: 1,
-      search_results: { current: 1, total: 3, previous: null, next: "next-match" },
-    };
-    const fetch = globalThis.fetch.bind(globalThis);
-    let query: URLSearchParams | undefined;
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input.toString());
-      if (url.origin !== "https://api.test") return fetch(input, init);
-      query = url.searchParams;
-      return Promise.resolve(Response.json({ data, ...pagination, out_of_retention_period: false }));
+  describe.each(["count_devices", "search_devices"])("%s on legacy servers", name => {
+    it.each([
+      { filters: {}, status: undefined },
+      { filters: { enabled: null }, status: undefined },
+      { filters: { erased: null }, status: undefined },
+      { filters: { enabled: false }, status: "0" },
+      { filters: { enabled: true }, status: "1" },
+    ])("preserves iOS filtering with $filters", async ({ filters, status }) => {
+      const search = name === "search_devices";
+      const args = { os_name: "iOS", ...filters, ...(search ? { page_size: 50 } : {}) };
+      const { queries, result } = await callWithApi(name, args, query => {
+        if (query.has("query")) return Response.json({}, { status: 400 });
+        return Response.json({ devices: [{ model: "demo" }], total_count: 7 });
+      });
+      const base = { format: "json", page_size: search ? "50" : "1" };
+      expect(queries).toEqual([
+        {
+          ...base,
+          query: 'os_name:"iOS"',
+          ...(search && { order: "last_active" }),
+          ...(status !== undefined && { enabled: String(filters.enabled) }),
+        },
+        {
+          ...base,
+          os_name: "iOS",
+          ...(search && { order: "seen" }),
+          ...(status !== undefined && { device_status: status }),
+        },
+      ]);
+      expect(result.structuredContent.data).toEqual(search ? [{ model: "demo" }] : 7);
     });
-    try {
-      const response = await mcp(baseUrl, {
-        jsonrpc: "2.0", id: 3, method: "tools/call",
-        params: { name: "search_logs", arguments: { app_id: "demo", include_last, include_context: true, text_highlight: "payment" } },
+  });
+
+  it.each([{ enabled: null }, { os_name: "iOS", erased: false }])("does not retry a device count with no safe translation for %j", async filters => {
+    const { queries, result } = await callWithApi("count_devices", filters, () => Response.json({}, { status: 400 }));
+    expect(queries).toHaveLength(1);
+    expect(result.isError).toBe(true);
+  });
+
+  describe.each(["modern", "legacy"])("search_logs on %s servers", server => {
+    it.each([undefined, true, false])("preserves log navigation with include_last=%s", async include_last => {
+      const data = [{ message: "before" }, { message: "payment failed" }, { message: "after" }];
+      const pagination = {
+        previous: "previous-page", next: "next-page", last: "last-page",
+        anchor_index: 1,
+        search_results: { current: 1, total: 3, previous: null, next: "next-match" },
+      };
+      const filters = { page_size: 3, include_context: true, text_highlight: "payment", date_range_start: "2026-01-02" };
+      const { queries, result } = await callWithApi("search_logs", { ...filters, include_last }, query => {
+        if (server === "legacy" && query.has("include_last")) return Response.json({}, { status: 400 });
+        return Response.json({ data, ...pagination, out_of_retention_period: false });
       });
-      expect(query?.has("include_last")).toBe(false);
-      expect(query?.get("include_context")).toBe("true");
-      expect(query?.get("text_highlight")).toBe("payment");
-      expect(await response.json()).toMatchObject({
-        result: { isError: false, structuredContent: { ok: true, data,
+      const base = {
+        page_size: "3", include_context: "true", text_highlight: "payment",
+        date_range_start: "2026-01-02T00:00:00Z",
+      };
+      const first = include_last === undefined ? base : { ...base, include_last: String(include_last) };
+      const retry = server === "legacy" && include_last !== undefined;
+      expect(queries).toEqual(retry ? [first, base] : [first]);
+      expect(result).toMatchObject({
+        isError: false,
+        structuredContent: {
+          ok: true, data,
           pagination: { ...pagination, last: include_last === false ? null : pagination.last },
-        } },
+        },
       });
-    } finally {
-      spy.mockRestore();
-    }
+    });
+  });
+
+  it.each([[400, undefined], [403, false]] as const)("does not retry log error %s with include_last=%s", async (status, include_last) => {
+    const { queries, result } = await callWithApi("search_logs", { include_last }, () => Response.json({}, { status }));
+    expect(queries).toHaveLength(1);
+    expect(result.isError).toBe(true);
   });
 
   it.each([

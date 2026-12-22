@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { operation } from "../api/operation.js";
 import { handleTool, ok } from "../envelope.js";
+import { BugfenderApiError } from "../errors.js";
 import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
 import { normalizeEndDate, normalizeStartDate } from "../utils/date.js";
@@ -47,12 +48,17 @@ export function registerLogTools(
         include_last,
         ...filters
       } = args;
-      const result = await context.client.getJson(logs.route, { id: app_id }, {
+      const query = {
         ...filters,
         page_size: Math.min(clampPageSize(page_size ?? DEFAULT_LOG_PAGE_SIZE), MAX_LOG_PAGE_SIZE),
         date_range_start: normalizeStartDate(date_range_start),
         date_range_end: normalizeEndDate(date_range_end),
-      });
+      };
+      const result = await context.client.getJson(logs.route, { id: app_id }, { ...query, include_last })
+        .catch((error: unknown) => {
+          if (include_last === undefined || !(error instanceof BugfenderApiError) || error.status !== 400) throw error;
+          return context.client.getJson(logs.route, { id: app_id }, query);
+        });
 
       return ok(result.data ?? result, {
         previous: result.previous,

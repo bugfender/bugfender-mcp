@@ -4,12 +4,7 @@ import { deviceQuery } from "../tools/devices.js";
 const versions = async () => [{ id: 42, version: "2.1", build: "07" }];
 
 describe("device query mapping", () => {
-  it("uses the server default for last activity on both API generations", async () => {
-    expect((await deviceQuery({}, versions)).order).toBeUndefined();
-    expect((await deviceQuery({ order: "last_active" }, versions)).order).toBeUndefined();
-  });
-
-  it.each(["name_asc", "name_desc"] as const)("keeps supported order %s", async order => {
+  it.each(["last_active", "name_asc", "name_desc"] as const)("keeps supported order %s", async order => {
     expect((await deviceQuery({ order }, versions)).order).toBe(order);
   });
 
