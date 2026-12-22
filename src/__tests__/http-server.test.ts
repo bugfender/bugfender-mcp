@@ -412,6 +412,29 @@ describe("hosted HTTP server", () => {
     pending.destroy();
   });
 
+  it.each([404, 403])("handles app discovery status %i in list_teams", async status => {
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const paths: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== "https://api.test") return realFetch(input, init);
+      paths.push(url.pathname);
+      if (url.pathname === "/me") return Response.json({ teams: [{ id: 7, name: "Demo" }] });
+      if (url.pathname === "/apps") return Response.json({}, { status });
+      return Response.json([{ team_id: 7, key: "private" }, { team_id: 8 }]);
+    });
+    const baseUrl = await start();
+    const response = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      headers: { Accept: "application/json, text/event-stream", Authorization: "Bearer test-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_teams", arguments: {} } }),
+    });
+    const result = (await response.json()).result.structuredContent;
+    expect(paths).toEqual(["/me", "/apps", ...(status === 404 ? ["/app/"] : [])]);
+    if (status === 404) expect(result).toEqual({ ok: true, data: [{ name: "Demo", app_count: 1 }] });
+    else expect(result.ok).toBe(false);
+  });
+
   it("keeps concurrent users' bearer credentials isolated", async () => {
     const realFetch = globalThis.fetch.bind(globalThis);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

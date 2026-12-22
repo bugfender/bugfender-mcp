@@ -159,11 +159,41 @@ describe("Claude remote connector conformance", () => {
     expect(context).not.toMatch(/context\.(previous|next)/);
   });
 
-  it("preserves surrounding logs and navigation metadata in search_logs", async () => {
+  it.each(["count_devices", "search_devices"])("supports legacy iOS filtering in %s", async name => {
+    const baseUrl = await start();
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const queries: URLSearchParams[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.origin !== "https://api.test") return realFetch(input, init);
+      queries.push(url.searchParams);
+      if (url.searchParams.has("query")) return Response.json({}, { status: 400 });
+      return Response.json({ devices: [{ model: "demo" }], total_count: 7, next_cursor: "more" });
+    });
+    try {
+      const args = name === "search_devices" ? { order: "last_active", page_size: 50 } : {};
+      const response = await mcp(baseUrl, {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name, arguments: { app_id: "demo", os_name: "iOS", ...args } },
+      });
+      expect(queries).toHaveLength(2);
+      expect(Object.fromEntries(queries[1])).toEqual({
+        format: "json", os_name: "iOS", page_size: name === "search_devices" ? "50" : "1",
+        ...(name === "search_devices" ? { order: "seen" } : {}),
+      });
+      expect((await response.json()).result.structuredContent.data).toEqual(
+        name === "search_devices" ? [{ model: "demo" }] : 7,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([undefined, true, false])("preserves log navigation with include_last=%s", async include_last => {
     const baseUrl = await start();
     const data = [{ message: "before" }, { message: "payment failed" }, { message: "after" }];
     const pagination = {
-      previous: "previous-page", next: "next-page", last: null,
+      previous: "previous-page", next: "next-page", last: "last-page",
       anchor_index: 1,
       search_results: { current: 1, total: 3, previous: null, next: "next-match" },
     };
@@ -178,12 +208,15 @@ describe("Claude remote connector conformance", () => {
     try {
       const response = await mcp(baseUrl, {
         jsonrpc: "2.0", id: 3, method: "tools/call",
-        params: { name: "search_logs", arguments: { app_id: "demo", include_context: true, text_highlight: "payment" } },
+        params: { name: "search_logs", arguments: { app_id: "demo", include_last, include_context: true, text_highlight: "payment" } },
       });
+      expect(query?.has("include_last")).toBe(false);
       expect(query?.get("include_context")).toBe("true");
       expect(query?.get("text_highlight")).toBe("payment");
       expect(await response.json()).toMatchObject({
-        result: { isError: false, structuredContent: { ok: true, data, pagination } },
+        result: { isError: false, structuredContent: { ok: true, data,
+          pagination: { ...pagination, last: include_last === false ? null : pagination.last },
+        } },
       });
     } finally {
       spy.mockRestore();

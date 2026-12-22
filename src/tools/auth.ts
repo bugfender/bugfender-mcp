@@ -3,6 +3,7 @@ import { operation } from "../api/operation.js";
 import { z } from "zod";
 import { normalizeCurrentUser, normalizeTeams } from "../domain/public-responses.js";
 import { handleTool, ok } from "../envelope.js";
+import { BugfenderApiError } from "../errors.js";
 import type { ServerContext } from "../server-context.js";
 import {
   readOnlyOAuthMetadata,
@@ -55,7 +56,15 @@ export function registerAuthTools(server: McpServer, context: ServerContext): vo
     query =>
       handleTool(context, async () => {
         const me = await context.client.getJson(profile.route, {}, query);
-        const apps = await context.client.getJson("/api/apps", {}, {});
+        const apps = await context.client.getJson("/api/apps", {}, {}).catch(async (error: unknown) => {
+          if (!(error instanceof BugfenderApiError) || error.status !== 404) throw error;
+          const legacy = await context.client.getJson("/api/app/", {}, {});
+          return legacy.map(app => {
+            const id = app.team_id ?? app.team?.id;
+            if (id === undefined) throw error;
+            return { team_id: id };
+          });
+        });
         return ok(normalizeTeams(me.teams ?? [], apps));
       }),
   );

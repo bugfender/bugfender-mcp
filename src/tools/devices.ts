@@ -7,6 +7,7 @@ import type { ServerContext } from "../server-context.js";
 import { readOnlyOAuthMetadata, readOnlyToolAnnotations, toolEnvelopeSchema } from "../tool-metadata.js";
 import { searchToken as token } from "../utils/http.js";
 import { clampPageSize } from "../utils/pagination.js";
+import { BugfenderApiError } from "../errors.js";
 
 const listing = operation("/api/app/{id}/devices");
 // Format and pagination are controlled by the tool. Everything else is a backend filter.
@@ -56,7 +57,7 @@ export async function deviceQuery(f: DeviceInput, lookupVersions: () => Promise<
     format: "json" as const,
     query: f.query || terms.join(" ") || undefined,
     enabled: f.enabled,
-    order: f.order ?? "last_active",
+    order: f.order === "last_active" ? undefined : f.order,
     page_size: Math.min(clampPageSize(f.page_size), 100),
     next_cursor: f.next_cursor,
   };
@@ -65,7 +66,22 @@ export async function deviceQuery(f: DeviceInput, lookupVersions: () => Promise<
 export function registerDeviceTools(server: McpServer, context: ServerContext): void {
   async function devices(id: string, input: DeviceInput) {
     const query = await deviceQuery(input, async () => (await context.client.getJson("/api/app/{id}", { id }, {})).versions);
-    return context.client.getJson(listing.route, { id }, query);
+    try {
+      return await context.client.getJson(listing.route, { id }, query);
+    } catch (error) {
+      if (!(error instanceof BugfenderApiError) || error.status !== 400 ||
+          input.query || input.date_range_start || input.date_range_end || input.erased !== undefined ||
+          !(query.query || query.order || query.enabled !== undefined)) throw error;
+      const orders = { name_asc: "nameaz", name_desc: "nameza", last_active: "seen" } as const;
+      return context.client.getLegacyDevices(id, {
+        format: "json", page_size: query.page_size, next_cursor: query.next_cursor,
+        order: input.order && orders[input.order],
+        device_name: input.name, device_model: input.model,
+        os_name: input.os_name, os_version: input.os_version,
+        device_key_values: input.device_key_values, version: input.current_app_version,
+        device_status: input.enabled === undefined ? undefined : Number(input.enabled),
+      });
+    }
   }
   server.registerTool("search_devices", {
     title: "Search App Devices",

@@ -44,6 +44,7 @@ export function registerLogTools(
         date_range_start,
         date_range_end,
         page_size,
+        include_last,
         ...filters
       } = args;
       const result = await context.client.getJson(logs.route, { id: app_id }, {
@@ -56,7 +57,7 @@ export function registerLogTools(
       return ok(result.data ?? result, {
         previous: result.previous,
         next: result.next,
-        last: result.last,
+        last: include_last === false ? null : result.last,
         anchor_index: result.anchor_index,
         search_results: result.search_results,
       });
