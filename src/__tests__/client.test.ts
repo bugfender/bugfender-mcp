@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { BugfenderClient } from "../client.js";
+import { SERVER_VERSION } from "../constants.js";
 import { BugfenderApiError } from "../errors.js";
 
 vi.mock("../config.js", () => ({
@@ -157,6 +158,9 @@ describe("BugfenderClient", () => {
       // Verify the refresh call went to /mcp/refresh
       const [refreshUrl] = fetchSpy.mock.calls[1];
       expect(refreshUrl).toBe("https://api.test/mcp/refresh");
+      for (const [, init] of fetchSpy.mock.calls) {
+        expect(new Headers(init.headers).get("User-Agent")).toBe(`bugfender-mcp/${SERVER_VERSION}`);
+      }
     });
 
     it.each([{ statuses: [429] }, { statuses: [503, 429] }])("refreshes on 401 after $statuses", async ({ statuses }) => {

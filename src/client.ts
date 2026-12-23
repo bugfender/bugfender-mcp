@@ -2,9 +2,11 @@ import type { paths } from "./api/backend.gen.js";
 import { saveConfig } from "./config.js";
 import { BugfenderApiError } from "./errors.js";
 import type { RuntimeConfig } from "./types.js";
-import { REQUEST_TIMEOUT_MS } from "./constants.js";
+import { REQUEST_TIMEOUT_MS, SERVER_VERSION } from "./constants.js";
 import { paramsToSearch, parseRetryAfter, withJitter } from "./utils/http.js";
 import { tryParseJson } from "./utils/json.js";
+
+const userAgent = `bugfender-mcp/${SERVER_VERSION}`;
 
 type ApiPath = Extract<keyof paths, `/api/${string}`>;
 type JsonGet = { responses: { 200: { content: { "application/json": unknown } } } };
@@ -144,6 +146,7 @@ export class BugfenderClient {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
     headers.set("Accept-Encoding", "identity");
+    headers.set("User-Agent", userAgent);
     if (init.body) {
       headers.set("Content-Type", "application/json");
     }
@@ -165,6 +168,7 @@ export class BugfenderClient {
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
+          "User-Agent": userAgent,
         },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
