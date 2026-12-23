@@ -65,6 +65,18 @@ export class BugfenderClient {
     return this.#request(search ? `${path}?${search}` : path, { method: "GET" });
   }
 
+  getLegacyDevices(id: string, query: {
+    format: "json"; page_size: number; next_cursor?: string;
+    order?: "seen" | "nameaz" | "nameza";
+    device_name?: string; device_model?: string; os_name?: string; os_version?: string;
+    device_key_values?: string; device_status?: number; version?: string | number;
+  }) {
+    const route = "/api/app/{id}/devices";
+    return this.#request<ApiResponse<typeof route>>(
+      apiPath(route, { id }) + "?" + paramsToSearch(query), { method: "GET" },
+    );
+  }
+
   async updateIssueStatus(path: StatusUpdate["parameters"]["path"], body: StatusUpdate["requestBody"]["content"]["application/json"]): Promise<void> {
     await this.#request<StatusUpdate["responses"][200]["content"]["application/json"]>(apiPath(statusRoute, path), { method: "PUT", body: JSON.stringify(body) });
   }
