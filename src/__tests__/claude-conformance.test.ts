@@ -200,27 +200,37 @@ describe("Claude remote connector conformance", () => {
     });
   });
 
-  it.each(["get_crash_details", "get_issue"])("keeps oversized traces readable in %s", async (name) => {
-    const body = "😀\n".repeat(15000);
+  it.each([
+    ["get_crash_details", "aligned"],
+    ["get_issue", "aligned"],
+    ["get_crash_details", "shifted"],
+    ["get_issue", "shifted"],
+  ])("keeps oversized traces readable in %s with %s Unicode boundaries", async (name, alignment) => {
+    const body = alignment === "aligned" ? "😀\n".repeat(15000) : "😀".repeat(20000);
+    const sample = alignment === "aligned" ? body : "a" + body;
     const args = name === "get_issue" ? { issue_id: "group" } : { hash: "group" };
     const read = async (offset: number) => {
       const { result, queries } = await callWithApi(name, {
         ...args, date_range_start: "2026-01-01", body_offset: offset,
       }, (_, path) => Response.json(path.endsWith("/devices") ? { data: [] } : {
-        hash: "group", count: 7, body, sample_issue_body: body, key: "secret", os: { key: ["iOS"], count: [7] },
+        hash: "group", count: 7, body, sample_issue_body: sample, key: "secret", os: { key: ["iOS"], count: [7] },
       }));
       expect(queries.every(q => q.date_range_start.startsWith("2026-01-01T") && !("body_offset" in q))).toBe(true);
       const envelope = result.structuredContent;
+      expect(envelope.ok).toBe(true);
       expect(Buffer.byteLength(JSON.stringify(envelope))).toBeLessThan(96 * 1024);
       const detail = envelope.data.details ?? envelope.data;
       expect(detail).toMatchObject({ count: 7, hash: "group", os: { labels: ["iOS"], count: [7] } });
       expect(detail).not.toHaveProperty("key");
-      return { chunk: detail.body, next: envelope.pagination?.next_body_offset };
+      expect(detail.body).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(detail.sample_issue_body).not.toMatch(/[\uD800-\uDFFF]/u);
+      return { chunk: detail.body, sample: detail.sample_issue_body, next: envelope.pagination?.next_body_offset };
     };
     const first = await read(0);
     expect(first.next).toBeGreaterThan(0);
     const second = await read(first.next);
     expect(first.chunk + second.chunk).toBe(body);
+    expect(first.sample + second.sample).toBe(sample);
     expect(second.next).toBeUndefined();
   });
 

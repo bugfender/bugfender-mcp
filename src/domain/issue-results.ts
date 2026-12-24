@@ -27,13 +27,21 @@ function breakdown(value: Details["os"]) {
 export const bodyOffset = z.number().int().nonnegative().optional()
   .describe("Continue a long trace with pagination.next_body_offset from the previous call.");
 
+// Map the shared cursor to each field independently, both when cutting a page
+// and when resuming it. A code point above U+FFFF spans two UTF-16 units.
+function bodyBoundary(text: string, offset: number) {
+  if (offset >= text.length) return text.length;
+  return (text.codePointAt(offset - 1) ?? 0) > 0xffff ? offset - 1 : offset;
+}
+
 export function issueDetails(raw: Details, offset = 0, devices?: Devices, warnings: Warning[] = []) {
   const details = { ...raw, os: breakdown(raw.os), device: breakdown(raw.device), app_version: breakdown(raw.app_version) };
   const body = raw.body ?? "";
   const sample = raw.sample_issue_body ?? "";
   const length = Math.max(body.length, sample.length);
-  const splitsPair = (index: number) => [body, sample].some(text => /[\uDC00-\uDFFF]/.test(text.charAt(index)));
-  if (offset > length || splitsPair(offset)) throw new Error("Invalid body_offset. Use pagination.next_body_offset.");
+  const bodyStart = bodyBoundary(body, offset);
+  const sampleStart = bodyBoundary(sample, offset);
+  if (Math.max(bodyStart, sampleStart) !== offset) throw new Error("Invalid body_offset. Use pagination.next_body_offset.");
 
   const data = () => devices ? { details, devices } : details;
   if (devices && Buffer.byteLength(JSON.stringify(devices)) > MAX_TOOL_RESULT_BYTES / 3) {
@@ -42,8 +50,8 @@ export function issueDetails(raw: Details, offset = 0, devices?: Devices, warnin
   }
   // Budget the escaped JSON, reserving room for pagination and warnings.
   const fits = (end: number) => {
-    details.body = body.slice(offset, end);
-    details.sample_issue_body = sample.slice(offset, end);
+    details.body = body.slice(bodyStart, bodyBoundary(body, end));
+    details.sample_issue_body = sample.slice(sampleStart, bodyBoundary(sample, end));
     return Buffer.byteLength(JSON.stringify(data())) <= MAX_TOOL_RESULT_BYTES - 1024;
   };
   if (fits(length)) return ok(data(), undefined, warnings.length ? warnings : undefined);
@@ -53,11 +61,11 @@ export function issueDetails(raw: Details, offset = 0, devices?: Devices, warnin
     if (fits(mid)) low = mid;
     else high = mid - 1;
   }
-  while (low > offset && splitsPair(low)) low--;
-  if (low <= offset) throw new Error("Invalid page size for this issue. Request fewer devices or a narrower range.");
-  fits(low);
+  const next = Math.max(bodyBoundary(body, low), bodyBoundary(sample, low));
+  if (next <= offset) throw new Error("Invalid page size for this issue. Request fewer devices or a narrower range.");
+  fits(next);
   warnings.push({ code: "truncated", message: "Continue both body fields with body_offset set to pagination.next_body_offset." });
-  return ok(data(), { next_body_offset: low }, warnings);
+  return ok(data(), { next_body_offset: next }, warnings);
 }
 
 export function issueSummaries<T extends { title?: string; body?: string; body_summary?: string }>(rows: T[]) {
