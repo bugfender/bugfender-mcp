@@ -140,6 +140,9 @@ export async function recountEvents(client: BugfenderClient, id: string, result:
         });
         if (events.out_of_retention_period) result.out_of_retention_period = true;
         if (events.page_index !== page && events.issues.length) throw new Error("Invalid issue event page.");
+        // The API leaves item_count_is_accurate false when a search has no hits.
+        if (page === 1 && events.page_index === 1 && events.total_pages === 0 &&
+            events.item_count === 0 && events.issues.length === 0) break;
         // A reliable total for one UTC day needs no further pages. Distinct devices
         // and multi-day series still require the complete event list.
         if (page === 1 && !devices && firstDay === dayKey(to) && events.item_count_is_accurate &&

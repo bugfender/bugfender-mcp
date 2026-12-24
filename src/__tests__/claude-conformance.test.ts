@@ -293,6 +293,21 @@ describe("Claude remote connector conformance", () => {
       id: "event" + i, device_id: "one", type: 1, created_at: "2026-01-01T" + time + "Z",
     })),
   };
+  const emptyEvents = { ...events, issues: [], total_pages: 0, item_count: 0, item_count_is_accurate: false };
+
+  it("counts an empty first event page as zero even when the API leaves the accuracy flag false", async () => {
+    const { result } = await callWithApi("get_crash_stats", window, (_, path) =>
+      Response.json(path.endsWith("/issues") ? emptyEvents : dayStats));
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { values: [0] } });
+  });
+
+  it("still counts crash devices when there are no issue events", async () => {
+    const { result } = await callWithApi("get_issue_device_stats", window, (q, path) => {
+      if (!path.endsWith("/issues")) return Response.json(dayStats);
+      return Response.json(q.get("type") === "issue" ? emptyEvents : events);
+    });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { values: [1] } });
+  });
 
   it.each(["get_crash_stats", "get_issue_stats", "get_crash_device_stats", "get_issue_device_stats"])(
     "counts only events in the inclusive time window for %s", async name => {
@@ -377,6 +392,16 @@ describe("Claude remote connector conformance", () => {
   it("refuses incomplete event pages instead of returning a partial total", async () => {
     const { result } = await callWithApi("get_crash_stats", window, (_, path) =>
       Response.json(path.endsWith("/issues") ? { ...events, item_count: 5 } : dayStats));
+    expect(result.isError).toBe(true);
+  });
+
+  it("rejects an empty page when the previous page promised more events", async () => {
+    const { result } = await callWithApi("get_crash_device_stats", window, (q, path) => {
+      if (!path.endsWith("/issues")) return Response.json(dayStats);
+      return Response.json(q.get("page") === "1"
+        ? { ...events, total_pages: 2, item_count: 4 }
+        : { ...emptyEvents, page_index: 2 });
+    });
     expect(result.isError).toBe(true);
   });
 
