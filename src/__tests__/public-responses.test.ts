@@ -75,7 +75,7 @@ describe("public MCP response normalization", () => {
       name: "Sample App",
       platform: "web",
       team_name: "Review Team",
-      stats: { total_devices: 5, logs_today: 20 },
+      stats: { total_devices: 5 },
     }]);
     expect(JSON.stringify(normalized)).not.toMatch(/secret|stripe|price|internal_counter|"id"/i);
   });

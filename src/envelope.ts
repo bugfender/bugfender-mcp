@@ -3,7 +3,7 @@ import { MAX_TOOL_RESULT_BYTES } from "./constants.js";
 import { BugfenderApiError } from "./errors.js";
 import type { ServerContext } from "./server-context.js";
 import type { Envelope, Warning } from "./types.js";
-import { MCP_READ_SCOPE, oauthChallenge } from "./oauth.js";
+import { MCP_READ_SCOPE, MCP_SCOPES, MCP_ISSUES_WRITE_SCOPE, oauthChallenge } from "./oauth.js";
 import { omitCredentials } from "./tool-metadata.js";
 
 type EnvelopeToolResult = CallToolResult & {
@@ -143,15 +143,30 @@ export async function handleTool(
       && error instanceof BugfenderApiError
       && (error.status === 401 || error.status === 403)
     ) {
+      if (error.status === 403) {
+        const body = error.body as { code?: string; error?: string; message?: string } | null;
+        const scopeDenied = error.insufficientScope || body?.code === "insufficient_scope"
+          || body?.error === "insufficient_scope"
+          || body?.message === "The OAuth token does not grant access to this MCP operation";
+        if (!scopeDenied) {
+          context.config.observability?.recordAuthFailure("tool", "permission_denied");
+          return asToolResult({ ok: false, error: {
+            code: "permission_denied",
+            message: "Bugfender denied this operation.",
+            hint: "Check app access, team role, plan and token audience. Missing OAuth scope was not confirmed.",
+          } }, context);
+        }
+      }
       context.config.observability?.recordAuthFailure(
         "tool",
         error.status === 401 ? "invalid_token" : "insufficient_scope",
       );
       const challenge = oauthChallenge(
         context.config.hostedOAuth.protectedResourceMetadataUrl,
-        requiredScopes,
+        requiredScopes.includes(MCP_ISSUES_WRITE_SCOPE) ? MCP_SCOPES : requiredScopes,
         error.status === 401 ? "invalid_token" : "insufficient_scope",
       );
+      if (error.status === 403) context.config.hostedOAuth.scopeChallenge = challenge;
       const envelope: Envelope = {
         ok: false,
         error: {

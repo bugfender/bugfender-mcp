@@ -39,6 +39,7 @@ export type RuntimeConfig = {
   persistRuntimeTokens: boolean;
   hostedOAuth?: {
     protectedResourceMetadataUrl: string;
+    scopeChallenge?: string;
   };
   observability?: {
     recordApiResponse: (status: number | "network_error", durationMs: number) => void;

@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { normalizeApps, normalizeAppSummary, publicAppDetails } from "../domain/public-responses.js";
 import { operation } from "../api/operation.js";
+import { clampPageSize } from "../utils/pagination.js";
 import { sdkSnippet } from "../domain/snippets.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
@@ -21,16 +22,6 @@ const appStatsSchema = z.object({
   total_devices: z.number().optional(),
   active_devices_yesterday: z.number().optional(),
   active_devices_today: z.number().optional(),
-  logs_yesterday: z.number().optional(),
-  logs_today: z.number().optional(),
-  errors_yesterday: z.number().optional(),
-  errors_today: z.number().optional(),
-  open_crashes_yesterday: z.number().optional(),
-  open_crashes_today: z.number().optional(),
-  open_issues_yesterday: z.number().optional(),
-  open_issues_today: z.number().optional(),
-  open_feedback_yesterday: z.number().optional(),
-  open_feedback_today: z.number().optional(),
 });
 
 const appSummarySchema = z.object({
@@ -38,7 +29,7 @@ const appSummarySchema = z.object({
   name: z.string().optional().describe("Application name."),
   platform: z.enum(["ios", "android", "web", "flutter", "unknown"]).optional().describe("Human-readable app platform."),
   team_name: z.string().optional().describe("Name of the team that owns the app."),
-  stats: appStatsSchema.optional().describe("Recent app activity and reliability counters."),
+  stats: appStatsSchema.optional().describe("Total and active device counts."),
 });
 
 const dailySummaryItemSchema = z.object({
@@ -59,16 +50,49 @@ const dailyAppSummarySchema = z.object({
   TopIssues: z.array(dailySummaryItemSchema),
 });
 
+const versionInput = z.strictObject({
+  ...versions.fields,
+  page_size: versions.fields.page_size.refine(n => n === undefined || n > 0).describe("Maximum versions per page."),
+});
+
+async function versionPage(context: ServerContext, { app_id: id, ...query }: z.infer<typeof versionInput>) {
+  const search = query.search?.trim().toLowerCase();
+  if (!search) return ok(await context.client.getJson(versions.route, { id }, query));
+
+  // The backend count searches version/build, but the row query also matches numeric IDs.
+  const limit = clampPageSize(query.page_size);
+  const first = await context.client.getJson(versions.route, { id }, { ...query, search, page_size: limit });
+  let page = first;
+  const data = [];
+  const seen = new Set([query.next_cursor]);
+  for (let i = 0; ; i++) {
+    for (const row of page.data ?? []) {
+      if ([row.version, row.build].some(value => value?.toLowerCase().includes(search))) data.push(row);
+    }
+    if (!page.next_cursor || data.length >= limit || i === 4) break;
+    if (seen.has(page.next_cursor)) throw new Error("Invalid repeated version cursor.");
+    seen.add(page.next_cursor);
+    page = await context.client.getJson(versions.route, { id }, {
+      search, next_cursor: page.next_cursor, page_size: limit - data.length,
+    });
+  }
+  const next_cursor = page.next_cursor;
+  const complete = !query.next_cursor && !next_cursor;
+  return ok({ ...first, data, next_cursor, ...(complete && { total_count: data.length, total_count_is_accurate: true }) });
+}
+
 export function registerAppTools(server: McpServer, context: ServerContext): void {
   server.registerTool("list_apps", {
     title: "List Bugfender Apps",
-    description: "Lists accessible apps with public identifiers and investigation summary metrics.",
+    description: "Lists accessible apps and device counts. Use get_app_summary for daily activity and reliability counts.",
     inputSchema: z.strictObject(list.fields),
     outputSchema: toolEnvelopeWithDataSchema(z.array(appSummarySchema)),
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
   }, query =>
-    handleTool(context, async () => ok(normalizeApps(await context.client.getJson(list.route, {}, query)))),
+    handleTool(context, async () => ok(normalizeApps(await context.client.getJson(list.route, {}, query)), undefined, [{
+      code: "daily_summary", message: "Use get_app_summary for daily log, crash, issue and feedback counts.",
+    }])),
   );
 
   server.registerTool("get_app", {
@@ -85,12 +109,11 @@ export function registerAppTools(server: McpServer, context: ServerContext): voi
   server.registerTool("list_app_versions", {
     title: "List App Versions",
     description: "Lists recorded versions for a Bugfender app for use in version-based investigation filters.",
-    inputSchema: z.strictObject(versions.fields),
+    inputSchema: versionInput,
     outputSchema: toolEnvelopeSchema,
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
-  }, ({ app_id, ...query }) =>
-    handleTool(context, async () => ok(await context.client.getJson(versions.route, { id: app_id }, query))),
+  }, args => handleTool(context, () => versionPage(context, args)),
   );
 
   server.registerTool(

@@ -1,7 +1,8 @@
 import { operation } from "../api/operation.js";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { issueStatsQuery, issueTypes } from "./issues.js";
+import { bodyOffset, dailyWarnings, issueDetails, issueSummaries } from "../domain/issue-results.js";
+import { issueStatistics, issueTypes } from "./issues.js";
 import { MAX_PAGE_SIZE } from "../constants.js";
 import { handleTool, ok } from "../envelope.js";
 import type { ServerContext } from "../server-context.js";
@@ -43,7 +44,8 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
           }
           return crash;
         });
-        return ok(typeof limit === "number" ? crashes.slice(0, limit) : crashes);
+        const warnings = dailyWarnings(normalizeStartDate(date_range_start), normalizeEndDate(date_range_end));
+        return ok(issueSummaries(crashes.slice(0, limit)), undefined, warnings.length ? warnings : undefined);
       }),
   );
 
@@ -64,21 +66,17 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
       _meta: readOnlyOAuthMetadata,
     },
     ({ app_id, date_range_start, date_range_end, title, hash }) =>
-      handleTool(context, async () =>
-        ok(
-          await context.client.getJson(stats.route, { app_id }, issueStatsQuery({
-            type: "crash", query: title, hash, date_range_start,
-            date_range_end: date_range_end ?? new Date().toISOString(),
-          })),
-        ),
-      ),
+      handleTool(context, () => issueStatistics(context, app_id, {
+        type: "crash", query: title, hash, date_range_start,
+        date_range_end: date_range_end ?? new Date().toISOString(),
+      }, false)),
   );
 
   server.registerTool(
     "get_crash_device_stats",
     {
       title: "Get Crash Device Statistics",
-      description: "Returns device-model and operating-system statistics for matching crash groups.",
+      description: "Returns daily distinct device counts. Use get_crash_details for model and OS breakdowns.",
       inputSchema: z.strictObject({
         app_id: deviceStats.fields.app_id,
         date_range_start: deviceStats.fields.date_range_start,
@@ -91,14 +89,10 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
       _meta: readOnlyOAuthMetadata,
     },
     ({ app_id, date_range_start, date_range_end, title, hash }) =>
-      handleTool(context, async () =>
-        ok(
-          await context.client.getJson(deviceStats.route, { app_id }, issueStatsQuery({
-            type: "crash", query: title, hash, date_range_start,
-            date_range_end: date_range_end ?? new Date().toISOString(),
-          })),
-        ),
-      ),
+      handleTool(context, () => issueStatistics(context, app_id, {
+        type: "crash", query: title, hash, date_range_start,
+        date_range_end: date_range_end ?? new Date().toISOString(),
+      }, true)),
   );
 
   server.registerTool("get_crash_details", {
@@ -107,22 +101,26 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     inputSchema: z.strictObject({
       app_id: affected.fields.app_id,
       hash: affected.fields.hash,
+      date_range_start: affected.fields.date_range_start,
+      date_range_end: affected.fields.date_range_end,
+      body_offset: bodyOffset,
       device_page_size: affected.fields.page_size.refine(n => n === undefined || n > 0, "Must be positive").default(25),
       device_page: affected.fields.page.refine(n => n === undefined || n > 0, "Must be positive").default(1),
     }),
     outputSchema: toolEnvelopeSchema,
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
-  }, ({ app_id, hash, device_page_size = 25, device_page = 1 }) =>
+  }, ({ app_id, hash, body_offset, date_range_start, date_range_end, device_page_size = 25, device_page = 1 }) =>
     handleTool(context, async () => {
+      const range = { date_range_start: normalizeStartDate(date_range_start), date_range_end: normalizeEndDate(date_range_end) };
       const [details, devices] = await Promise.all([
-        context.client.getJson("/api/app/{app_id}/issues-aggregation/{hash}", { app_id, hash }, {}),
+        context.client.getJson("/api/app/{app_id}/issues-aggregation/{hash}", { app_id, hash }, range),
         context.client.getJson(affected.route, { app_id, hash }, {
-          page_size: Math.min(device_page_size, 100),
+          ...range, page_size: Math.min(device_page_size, 100),
           page: device_page,
         }),
       ]);
-      return ok({ details, devices });
+      return issueDetails(details, body_offset, devices, dailyWarnings(range.date_range_start, range.date_range_end));
     }),
   );
 }

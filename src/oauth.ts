@@ -1,6 +1,8 @@
 export const MCP_READ_SCOPE = "mcp:read";
 export const MCP_ISSUES_WRITE_SCOPE = "mcp:issues:write";
 
+export const MCP_SCOPES = [MCP_READ_SCOPE, MCP_ISSUES_WRITE_SCOPE] as const;
+
 export function oauthSecurityMetadata(scopes: readonly string[]): Record<string, unknown> {
   return {
     securitySchemes: [{ type: "oauth2", scopes: [...scopes] }],
