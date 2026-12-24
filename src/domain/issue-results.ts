@@ -121,13 +121,23 @@ export async function recountEvents(client: BugfenderClient, id: string, result:
     }
   }
 
+  // Retention can shorten either end of the contiguous UTC series. Clip each
+  // recount separately so an expired boundary does not replace a full day's count.
+  const retained = result.out_of_retention_period ? result.dates : undefined;
+  if (retained?.length === 0) return ok(result);
+  const seriesStart = retained ? Date.parse(retained[0]) : start;
+  const seriesEnd = retained ? Date.parse(retained[retained.length - 1]) + day - 1 : end;
+
   // A group can span versions. Its daily count is not a version-specific count.
   const allDays = feedback || filters.version !== undefined;
   const buckets = new Map<string, Set<string>>();
   const exactTotals = new Map<string, number>();
   if (allDays) for (const date of result.dates) buckets.set(date, new Set());
   let remainingPages = maxEventPages;
-  for (const [from, to] of eventRanges(start, end, allDays)) {
+  for (const [rangeStart, rangeEnd] of eventRanges(start, end, allDays)) {
+    const from = Math.max(rangeStart, seriesStart);
+    const to = Math.min(rangeEnd, seriesEnd);
+    if (from > to) continue;
     const firstDay = dayKey(from);
     buckets.set(firstDay, new Set());
     for (const type of types) {

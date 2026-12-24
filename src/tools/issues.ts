@@ -69,9 +69,40 @@ function issueStatsQuery(args: IssueFilters & {
   return { ...issueFilters(args), date_range_start: start, date_range_end: end, hash: args.hash };
 }
 
-function eventSearch(args: IssueFilters) {
-  return [args.query && searchToken("title", args.query), args.content && searchToken("content", args.content)]
-    .filter(Boolean).join(" ");
+// Mirror the aggregation API's ParseQueryString. Only unquoted, unescaped spaces separate terms.
+function aggregationTerms(value: string) {
+  const terms: string[] = [];
+  let term = "", quoted = false, escaped = false;
+  for (const char of value) {
+    if (escaped) {
+      term += char;
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === " " && !quoted) {
+      if (term) terms.push(term);
+      term = "";
+    } else {
+      term += char;
+    }
+  }
+  if (term) terms.push(term);
+  return terms;
+}
+
+function eventSearch({ type, query, content }: IssueFilters) {
+  const tokens = (field: string, value?: string) => {
+    if (!value) return [];
+    if (type === "feedback") return [searchToken(field, value)];
+    return aggregationTerms(value).map(term => {
+      // The event API decodes operators and lists even inside quotes. Force phrase matching for literal terms.
+      const literal = /^[*<>=]|\*$|^\[.*\]$/s.test(term) ? "=" + term : term;
+      return searchToken(field, literal);
+    });
+  };
+  return [...tokens("title", query), ...tokens("content", content)].join(" ");
 }
 
 type StatsArgs = Parameters<typeof issueStatsQuery>[0];

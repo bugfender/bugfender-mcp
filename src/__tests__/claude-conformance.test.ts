@@ -320,6 +320,31 @@ describe("Claude remote connector conformance", () => {
       });
     });
 
+  it("matches crash title words independently when recounting a partial day", async () => {
+    const { queries } = await callWithApi("get_crash_stats", { ...window, title: "page load" },
+      (_, path) => Response.json(path.endsWith("/issues") ? events : dayStats));
+    expect(queries[0].title).toBe("page load");
+    expect(queries[1].query).toBe('title:"page" title:"load"');
+  });
+
+  it("preserves quoted phrases and escapes in version-filtered issue recounts", async () => {
+    const query = '  failed  "page load"   timeout';
+    const content = 'disk read\\ error \\"file\\" C:\\\\tmp';
+    const { queries } = await callWithApi("get_issue_device_stats", {
+      date_range_start: "2026-01-01", date_range_end: "2026-01-01", type: "issue", version: 42, query, content,
+    }, (_, path) => Response.json(path.endsWith("/issues") ? emptyEvents : dayStats));
+    expect(queries[0]).toMatchObject({ title: query, body: content });
+    expect(queries[1].query).toBe(
+      'title:"failed" title:"page load" title:"timeout" content:"disk" content:"read error" content:"\\"file\\"" content:"C:\\\\tmp"',
+    );
+  });
+
+  it("keeps operator-like words literal in issue recounts", async () => {
+    const { queries } = await callWithApi("get_issue_stats", { ...window, type: "issue", query: "error [a,b] load*" },
+      (_, path) => Response.json(path.endsWith("/issues") ? emptyEvents : dayStats));
+    expect(queries[1].query).toBe('title:"error" title:"=[a,b]" title:"=load*"');
+  });
+
   it("counts unique devices across issue types and keeps interior days", async () => {
     const { result } = await callWithApi("get_issue_device_stats", {
       ...window, date_range_end: "2026-01-03T12:10:00Z",
@@ -352,14 +377,45 @@ describe("Claude remote connector conformance", () => {
     expect(result.structuredContent.data.values).toEqual([3]);
   });
 
+  it("recounts version-filtered events only on retained days and keeps the requested end time", async () => {
+    const retained = { ...dayStats, out_of_retention_period: true };
+    const { result, queries } = await callWithApi("get_issue_stats", {
+      type: "crash", version: 42, date_range_start: "2025-12-01", date_range_end: "2026-01-01T12:00:00Z",
+    }, (_, path) => Response.json(path.endsWith("/issues") ? events : retained));
+    expect(result.structuredContent).toEqual({ ok: true, data: { ...retained, values: [2] } });
+    expect(queries[1]).toMatchObject({
+      version: "42", date_range_start: "2026-01-01T00:00:00.000Z", date_range_end: "2026-01-01T12:00:00.000Z",
+    });
+  });
+
+  it("skips a partial day outside retention and preserves the remaining full day", async () => {
+    const retained = { dates: ["2026-01-01"], values: [33], out_of_retention_period: true };
+    const { result, queries } = await callWithApi("get_crash_device_stats", {
+      date_range_start: "2025-12-31T12:00:00Z", date_range_end: "2026-01-01",
+    }, (_, path) => Response.json(path.endsWith("/issues") ? emptyEvents : retained));
+    expect(result.structuredContent).toEqual({ ok: true, data: retained });
+    expect(queries).toHaveLength(1);
+  });
+
+  it("avoids event reads when no dates remain in retention", async () => {
+    const retained = { dates: [], values: [], out_of_retention_period: true };
+    const { result, queries } = await callWithApi("get_issue_device_stats", { ...window, version: 42 },
+      () => Response.json(retained));
+    expect(result.structuredContent).toEqual({ ok: true, data: retained });
+    expect(queries).toHaveLength(1);
+  });
+
   it("combines feedback pages without using the group endpoint", async () => {
-    const { result, queries } = await callWithApi("get_issue_device_stats", { ...window, type: "feedback" }, (q, path) => {
+    const { result, queries } = await callWithApi("get_issue_device_stats", {
+      ...window, type: "feedback", query: "page load", content: "blank screen",
+    }, (q, path) => {
       expect(path).toMatch(/\/issues$/);
       const page = Number(q.get("page"));
       return Response.json({ ...events, page_index: page, total_pages: 2, item_count: 2,
         issues: [{ ...events.issues[page], type: 2, device_id: String(page) }] });
     });
     expect(queries.map(q => q.page)).toEqual(["1", "2"]);
+    expect(queries[0].query).toBe('title:"page load" content:"blank screen"');
     expect(result.structuredContent.data).toMatchObject({ dates: ["2026-01-01"], values: [2] });
   });
 
