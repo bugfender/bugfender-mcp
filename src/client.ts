@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { paths } from "./api/backend.gen.js";
 import { saveConfig } from "./config.js";
 import { BugfenderApiError } from "./errors.js";
@@ -20,6 +21,21 @@ const statusRoute = "/api/app/{app_id}/issues-aggregation/{hash}";
 type StatusUpdate = paths[typeof statusRoute]["put"];
 const refreshRoute = "/api/mcp/refresh";
 type Refresh = paths[typeof refreshRoute]["post"];
+
+// The JSON issue list uses the same filters as the export. Until it appears in the
+// MCP snapshot, keep this one compatibility read scoped to the app and validate its shape.
+type IssueQuery = NonNullable<paths["/api/app/{id}/issues/download"]["get"]["parameters"]["query"]>;
+export type IssueEventQuery = IssueQuery & Required<Pick<IssueQuery, "type" | "page" | "page_size">>;
+const issueList = z.object({
+  issues: z.array(z.object({
+    id: z.string().min(1), created_at: z.string(), updated_at: z.string().optional(),
+    type: z.number(), status: z.number().optional(), device_id: z.string().nullish(),
+    version: z.string().optional(), title: z.string().optional(), body_summary: z.string().optional(),
+  })).nullable().transform(rows => rows ?? []),
+  page_index: z.number().int(), page_size: z.number().int().positive(), total_pages: z.number().int().nonnegative(),
+  item_count: z.number().int().nonnegative(), item_count_is_accurate: z.boolean(),
+  out_of_retention_period: z.boolean().optional(),
+});
 
 function apiPath(route: ApiPath, values: Record<string, unknown>) {
   return route.slice("/api".length).replace(/\{([^}]+)\}/g, (_, key: string) => {
@@ -63,6 +79,17 @@ export class BugfenderClient {
     const path = apiPath(route, params);
     const search = paramsToSearch(query).toString();
     return this.#request(search ? `${path}?${search}` : path, { method: "GET" });
+  }
+
+  async getIssueEvents(id: string, query: IssueEventQuery) {
+    const path = apiPath("/api/app/{id}", { id }) + "/issues?" + paramsToSearch(query);
+    const response = await this.#request(path, { method: "GET" });
+    const parsed = issueList.safeParse(response);
+    if (!parsed.success) throw new Error("Invalid issue event response. The API did not return a usable event page.");
+    const result = parsed.data;
+    const expectedType = { issue: 0, crash: 1, "user feedback": 2 }[query.type];
+    if (result.issues.some(row => row.type !== expectedType)) throw new Error("Invalid issue type returned by API.");
+    return result;
   }
 
   getLegacyDevices(id: string, query: {
@@ -138,7 +165,9 @@ export class BugfenderClient {
         continue;
       }
 
-      throw new BugfenderApiError(`Bugfender API request failed for ${path}`, response.status, body);
+      const insufficientScope = response.status === 403 &&
+        /\berror="insufficient_scope"/i.test(response.headers.get("WWW-Authenticate") ?? "");
+      throw new BugfenderApiError(`Bugfender API request failed for ${path}`, response.status, body, insufficientScope);
     }
   }
 

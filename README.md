@@ -185,7 +185,7 @@ Bugfender API client for that request; the token is neither shared nor persisted
 
 Hosted configuration:
 
-- `BUGFENDER_API_URL` (default `https://dashboard.bugfender.com/api`)
+- `BUGFENDER_API_URL` (default `https://app.bugfender.com/api`)
 - `BUGFENDER_MCP_HOST` (default `0.0.0.0`)
 - `BUGFENDER_MCP_PORT` (default `3002`)
 - `BUGFENDER_MCP_MAX_REQUEST_BYTES` (default `1048576`)
@@ -219,8 +219,8 @@ customer payloads are never metric labels or structured log fields.
 Hosted mode publishes OAuth protected-resource metadata at
 `GET /.well-known/oauth-protected-resource`. Authentication challenges point
 clients to that document. Production defaults to resource
-`https://mcp.bugfender.com/mcp`, issuer `https://dashboard.bugfender.com`, and API
-`https://dashboard.bugfender.com/api`;
+`https://mcp.bugfender.com/mcp`, issuer `https://app.bugfender.com`, and API
+`https://app.bugfender.com/api`;
 staging deployments must override `BUGFENDER_MCP_RESOURCE_URL` and
 `BUGFENDER_OAUTH_ISSUER` and `BUGFENDER_API_URL` with their staging values.
 Documentation, privacy, and terms links can be overridden with `BUGFENDER_MCP_DOCUMENTATION_URL`,

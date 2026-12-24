@@ -100,7 +100,7 @@ describe("hosted HTTP server", () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toBe(
-      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read"',
+      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read mcp:issues:write"',
     );
     const body = await response.json() as { error?: { data?: { _meta?: Record<string, string> } } };
     expect(body.error?.data?._meta?.["mcp/www_authenticate"]).toBe(
@@ -146,7 +146,7 @@ describe("hosted HTTP server", () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toBe(
-      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read", error="invalid_token"',
+      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read mcp:issues:write", error="invalid_token"',
     );
   });
 
@@ -289,7 +289,7 @@ describe("hosted HTTP server", () => {
     expect(JSON.stringify(body)).not.toContain("expired-token");
   });
 
-  it("returns the write scope in the MCP challenge when issue access is insufficient", async () => {
+  it.each(["body", "header"])("requests write scope when the API reports insufficient scope via %s", async source => {
     const realFetch = globalThis.fetch.bind(globalThis);
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = typeof input === "string"
@@ -300,10 +300,12 @@ describe("hosted HTTP server", () => {
       if (url.startsWith("https://api.test")) {
         expect(init?.headers).toEqual(expect.any(Headers));
         expect((init?.headers as Headers).get("Authorization")).toBe("Bearer read-only-token");
-        return Promise.resolve(new Response(
-          JSON.stringify({ message: "private authorization detail" }),
-          { status: 403, headers: { "Content-Type": "application/json" } },
-        ));
+        const headers = new Headers();
+        if (source === "header") headers.set("WWW-Authenticate", 'Bearer error="insufficient_scope"');
+        return Promise.resolve(Response.json({
+          message: source === "body" ? "The OAuth token does not grant access to this MCP operation" : undefined,
+          detail: "private authorization detail",
+        }, { status: 403, headers }));
       }
       return realFetch(input, init);
     });
@@ -330,8 +332,10 @@ describe("hosted HTTP server", () => {
       result?: { isError?: boolean; structuredContent?: unknown; _meta?: Record<string, string> };
     };
     expect(body.result?.isError).toBe(true);
+    expect(response.status).toBe(403);
+    expect(response.headers.get("WWW-Authenticate")).toBe(body.result?._meta?.["mcp/www_authenticate"]);
     expect(body.result?._meta?.["mcp/www_authenticate"]).toBe(
-      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:issues:write", error="insufficient_scope"',
+      'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read mcp:issues:write", error="insufficient_scope"',
     );
     expect(body.result?.structuredContent).toEqual({
       ok: false,
@@ -539,9 +543,9 @@ describe("hosted configuration", () => {
 
   it("loads limits from environment and rejects invalid values", () => {
     expect(loadHostedHttpOptions({}).port).toBe(3002);
-    expect(loadHostedHttpOptions({}).apiUrl).toBe("https://dashboard.bugfender.com/api");
+    expect(loadHostedHttpOptions({}).apiUrl).toBe("https://app.bugfender.com/api");
     expect(loadHostedHttpOptions({}).resourceUrl).toBe("https://mcp.bugfender.com/mcp");
-    expect(loadHostedHttpOptions({}).authorizationServerUrl).toBe("https://dashboard.bugfender.com");
+    expect(loadHostedHttpOptions({}).authorizationServerUrl).toBe("https://app.bugfender.com");
     const loaded = loadHostedHttpOptions({
       BUGFENDER_MCP_PORT: "4000",
       BUGFENDER_MCP_MAX_CONCURRENCY: "7",

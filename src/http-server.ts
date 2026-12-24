@@ -4,7 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { MAX_HTTP_RESPONSE_BYTES, SERVER_VERSION } from "./constants.js";
 import { createBugfenderServer } from "./server.js";
-import { MCP_READ_SCOPE, oauthChallenge } from "./oauth.js";
+import { MCP_SCOPES, oauthChallenge } from "./oauth.js";
 import type { RuntimeConfig } from "./types.js";
 
 const DEFAULT_HOST = "0.0.0.0";
@@ -13,15 +13,14 @@ const DEFAULT_MAX_REQUEST_BYTES = 1024 * 1024;
 const DEFAULT_MAX_CONCURRENCY = 100;
 const DEFAULT_REQUEST_TIMEOUT_MS = 35_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
-const DEFAULT_HOSTED_API_URL = "https://dashboard.bugfender.com/api";
+const DEFAULT_HOSTED_API_URL = "https://app.bugfender.com/api";
 const DEFAULT_RESOURCE_URL = "https://mcp.bugfender.com/mcp";
-const DEFAULT_AUTHORIZATION_SERVER_URL = "https://dashboard.bugfender.com";
+const DEFAULT_AUTHORIZATION_SERVER_URL = "https://app.bugfender.com";
 const DEFAULT_RESOURCE_DOCUMENTATION_URL = "https://docs.bugfender.com/docs/mcp/overview";
 const DEFAULT_RESOURCE_POLICY_URL = "https://bugfender.com/privacy-policy/";
 const DEFAULT_RESOURCE_TERMS_URL = "https://bugfender.com/terms-of-service/";
 const PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
 const OPENAI_APPS_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
-const MCP_SCOPES = ["mcp:read", "mcp:issues:write"] as const;
 
 // Keep this allowlist in sync with the tools registered in src/tools.
 const METRIC_TOOL_NAMES = new Set([
@@ -374,7 +373,7 @@ function protectedResourceMetadataUrl(options: HostedHttpOptions): string {
 function bearerChallenge(options: HostedHttpOptions, invalidToken = false): string {
   return oauthChallenge(
     protectedResourceMetadataUrl(options),
-    [MCP_READ_SCOPE],
+    MCP_SCOPES,
     invalidToken ? "invalid_token" : undefined,
   );
 }
@@ -462,7 +461,7 @@ async function limitedResponseBody(response: Response, maxBytes: number): Promis
   return Buffer.concat(chunks, bytes);
 }
 
-async function sendWebResponse(res: ServerResponse, response: Response, maxBytes: number): Promise<void> {
+async function sendWebResponse(res: ServerResponse, response: Response, maxBytes: number, scopeChallenge?: string): Promise<void> {
   const body = await limitedResponseBody(response, maxBytes);
   if (res.writableEnded || res.destroyed) {
     return;
@@ -473,6 +472,10 @@ async function sendWebResponse(res: ServerResponse, response: Response, maxBytes
       res.setHeader(name, value);
     }
   });
+  if (scopeChallenge) {
+    res.statusCode = 403;
+    res.setHeader("WWW-Authenticate", scopeChallenge);
+  }
   res.setHeader("Content-Length", body.byteLength);
   res.end(body);
 }
@@ -689,9 +692,8 @@ export function createHostedHttpServer(options: HostedHttpOptions): HostedHttpSe
           throw new RequestTimeoutError();
         }
 
-        const { server: mcpServer } = createBugfenderServer(
-          createHostedRuntimeConfig(token, options.apiUrl, options.resourceUrl, observability),
-        );
+        const config = createHostedRuntimeConfig(token, options.apiUrl, options.resourceUrl, observability);
+        const { server: mcpServer } = createBugfenderServer(config);
         const transport = new WebStandardStreamableHTTPServerTransport({
           enableJsonResponse: true,
           sessionIdGenerator: undefined,
@@ -709,7 +711,7 @@ export function createHostedHttpServer(options: HostedHttpOptions): HostedHttpSe
         activeRequests.add(activeRequest);
         await mcpServer.connect(transport);
         const response = await transport.handleRequest(webRequest(req), { parsedBody });
-        await sendWebResponse(res, response, options.maxResponseBytes);
+        await sendWebResponse(res, response, options.maxResponseBytes, config.hostedOAuth?.scopeChallenge);
       })();
       await Promise.race([operation, deadline]);
     } catch (error) {

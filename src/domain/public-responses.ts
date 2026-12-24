@@ -27,16 +27,6 @@ const appStatsFields = [
   "total_devices",
   "active_devices_yesterday",
   "active_devices_today",
-  "logs_yesterday",
-  "logs_today",
-  "errors_yesterday",
-  "errors_today",
-  "open_crashes_yesterday",
-  "open_crashes_today",
-  "open_issues_yesterday",
-  "open_issues_today",
-  "open_feedback_yesterday",
-  "open_feedback_today",
 ] as const;
 
 const platforms: Record<number, string> = {
