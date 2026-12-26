@@ -180,6 +180,14 @@ describe("Claude remote connector conformance", () => {
     expect(context).not.toMatch(/context\.(previous|next)/);
   });
 
+  it("uses the UTC calendar day for daily summaries with an explicit time zone", async () => {
+    const { queries, result } = await callWithApi("get_app_summary", {
+      date_range_start: "2026-01-02T00:15:00+02:00",
+    }, () => Response.json({ App: "Demo", Crashes: 541 }));
+    expect(queries).toEqual([{ date: "2026-01-01" }]);
+    expect(result.structuredContent.data.Crashes).toBe(541);
+  });
+
   it.each(["list_issues", "get_feedback"])("reads individual feedback through %s", async (name) => {
     const filters = name === "list_issues"
       ? { type: "feedback", query: "page load", content: "blank", issue_status: "open", version: 7 } : {};
@@ -224,8 +232,64 @@ describe("Claude remote connector conformance", () => {
     expect(second.next).toBeUndefined();
   });
 
+  it.each(["get_crash_details", "get_issue"])("keeps the group body when %s has only a sample ID", async name => {
+    const args = name === "get_issue" ? { issue_id: "group" } : { hash: "group" };
+    const { result, queries } = await callWithApi(name, args, (_, path) => Response.json(
+      path.endsWith("/devices") ? { data: [] } : { sample_uuid: "abc", sample_issue_body: "ABC", body: "Group trace" },
+    ));
+    const { data, warnings } = result.structuredContent;
+    expect(data.details ?? data).toMatchObject({ sample_uuid: "abc", sample_issue_body: "", body: "Group trace" });
+    expect(warnings[0].code).toBe("sample_unavailable");
+    expect(queries).toHaveLength(name === "get_issue" ? 1 : 2);
+  });
+
   const window = { date_range_start: "2026-01-01T12:00:00Z", date_range_end: "2026-01-01T12:10:00Z" };
   const row = { domain: "api.test", method: "POST", endpoint: "/events", total: 70, p95Ms: 200 };
+
+  it.each(["2026-02-30", window.date_range_start])("rejects invalid or empty network ranges ending at %s", async end => {
+    const { result, queries } = await callWithApi("get_network_aggregates", {
+      ...window, date_range_end: end,
+    }, () => Response.json({}));
+    expect(queries).toHaveLength(0);
+    expect(result.isError).toBe(true);
+  });
+
+  it.each(["get_network_aggregates", "get_network_details"])("uses the dashboard date preset for %s", async name => {
+    const args = name === "get_network_details" ? { domain: row.domain } : {};
+    const { queries } = await callWithApi(name, args, () => Response.json({}));
+    const end = new Date(queries[0].date_range_end);
+    end.setUTCHours(0, 0, 0, 0);
+    end.setUTCDate(end.getUTCDate() - 30);
+    expect(queries[0].date_range_start).toBe(end.toISOString());
+  });
+
+  it("shares the exclusive end of the last calendar day across filtered network calls", async () => {
+    const { queries } = await callWithApi("get_network_aggregates", { os: "iOS", date_range_end: "2026-01-31" },
+      (_, path) => Response.json(path.endsWith("/aggregates") ? { rows: [row] } : { total_from_metrics: 3 }));
+    expect(queries).toHaveLength(2);
+    for (const q of queries) expect(q).toMatchObject({
+      date_range_start: "2026-01-01T00:00:00.000Z", date_range_end: "2026-02-01T00:00:00.000Z",
+    });
+  });
+
+  it("distinguishes unavailable percentiles and sample-only model filters from measured chart values", async () => {
+    const metrics = [{ total: 4, p95Ms: 0 }, { total: 0 }];
+    const { result, queries } = await callWithApi("get_network_details", {
+      ...window, domain: row.domain, device_model: "Example",
+    }, () => Response.json({ metrics_over_time: metrics, chart_range_expanded: true }));
+    expect(queries).toEqual([{ ...window, domain: row.domain, device_model: "Example" }]);
+    expect(result.structuredContent.data.metrics_over_time).toEqual(metrics);
+    expect(result.structuredContent.warnings).toMatchObject([
+      { code: "samples_only" }, { code: "chart_range_expanded" }, { code: "missing_percentiles" },
+    ]);
+  });
+
+  it("keeps zero percentiles and empty buckets without warnings", async () => {
+    const metrics = [{ total: 1, p95Ms: 0, p99Ms: 0 }, { total: 0 }];
+    const { result } = await callWithApi("get_network_details", { domain: row.domain, ...window },
+      () => Response.json({ metrics_over_time: metrics }));
+    expect(result.structuredContent).toEqual({ ok: true, data: { metrics_over_time: metrics } });
+  });
 
   it("preserves ordinary network filters and aggregate metrics", async () => {
     const { result, queries } = await callWithApi("get_network_aggregates", { ...window, method: "POST", endpoint: "/events" },
@@ -295,24 +359,23 @@ describe("Claude remote connector conformance", () => {
   };
 
   it.each(["get_crash_stats", "get_issue_stats", "get_crash_device_stats", "get_issue_device_stats"])(
-    "counts only events in the inclusive time window for %s", async name => {
+    "uses only dashboard group rollups for partial days in %s", async name => {
       const args = name.startsWith("get_issue") ? { ...window, type: "crash" } : window;
-      const { result, queries } = await callWithApi(name, args,
-        (_, path) => Response.json(path.endsWith("/issues") ? events : dayStats));
-      expect(queries[1].type).toBe("crash");
-      expect(result.structuredContent.data).toMatchObject({
-        values: [name.includes("device") ? 1 : 2], new_issues: dayStats.new_issues,
+      const { result, queries } = await callWithApi(name, args, (_, path) => {
+        expect(path).toMatch(name.includes("device") ? /issues-aggregation\/device-stats$/ : /issues-aggregation\/stats$/);
+        return Response.json(dayStats);
       });
+      expect(queries).toEqual([{ ...window, issue_type: "1" }]);
+      expect(result.structuredContent.data).toEqual(dayStats);
+      expect(result.structuredContent.warnings).toMatchObject([{ code: "daily_rollup" }]);
     });
 
-  it("counts unique devices across issue types and keeps interior days", async () => {
-    const { result } = await callWithApi("get_issue_device_stats", {
+  it("preserves daily device counts on both boundaries of a multi-day range", async () => {
+    const { result, queries } = await callWithApi("get_issue_device_stats", {
       ...window, date_range_end: "2026-01-03T12:10:00Z",
-    }, (q, path) => {
-      if (!path.endsWith("/issues")) return Response.json({ dates: ["2026-01-01", "2026-01-02", "2026-01-03"], values: [20, 33, 20] });
-      return Response.json({ ...events, issues: events.issues.map(e => ({ ...e, type: q.get("type") === "issue" ? 0 : 1 })) });
-    });
-    expect(result.structuredContent.data.values).toEqual([1, 33, 0]);
+    }, () => Response.json({ dates: ["2026-01-01", "2026-01-02", "2026-01-03"], values: [20, 33, 20] }));
+    expect(queries).toHaveLength(1);
+    expect(result.structuredContent.data.values).toEqual([20, 33, 20]);
   });
 
   it("returns no invented group membership for sub-day hash filters", async () => {
@@ -329,12 +392,14 @@ describe("Claude remote connector conformance", () => {
     expect(result.structuredContent).toEqual({ ok: true, data: dayStats });
   });
 
-  it("recounts mixed-version groups using only events for the requested version", async () => {
+  it("passes the version to the group API and discloses mixed-version counts", async () => {
     const { result, queries } = await callWithApi("get_issue_stats", {
       type: "crash", version: 42, date_range_start: "2026-01-01", date_range_end: "2026-01-01",
-    }, (_, path) => Response.json(path.endsWith("/issues") ? events : dayStats));
-    expect(queries[1]).toMatchObject({ type: "crash", version: "42" });
-    expect(result.structuredContent.data.values).toEqual([3]);
+    }, () => Response.json(dayStats));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatchObject({ issue_type: "1", app_version: "42" });
+    expect(result.structuredContent.data).toEqual(dayStats);
+    expect(result.structuredContent.warnings).toMatchObject([{ code: "group_version" }]);
   });
 
   it("combines feedback pages without using the group endpoint", async () => {
@@ -348,22 +413,19 @@ describe("Claude remote connector conformance", () => {
     expect(result.structuredContent.data).toMatchObject({ dates: ["2026-01-01"], values: [2] });
   });
 
-  it("uses an accurate single-day event total without fetching hundreds of pages", async () => {
-    const { result, queries } = await callWithApi("get_issue_stats", window, (q, path) => {
-      if (!path.endsWith("/issues")) return Response.json(dayStats);
-      if (q.get("type") === "issue") return Response.json({
-        ...events, total_pages: 100, item_count: 10000, issues: [{ ...events.issues[1], type: 0 }],
-      });
-      return Response.json(events);
-    });
-    expect(queries).toHaveLength(3);
-    expect(result.structuredContent.data.values).toEqual([10002]);
+  it("uses an accurate single-day feedback total without fetching hundreds of pages", async () => {
+    const { result, queries } = await callWithApi("get_issue_stats", { ...window, type: "feedback" }, () => Response.json({
+      ...events, total_pages: 100, item_count: 10000, issues: [{ ...events.issues[1], type: 2 }],
+    }));
+    expect(queries).toHaveLength(1);
+    expect(queries[0].type).toBe("user feedback");
+    expect(result.structuredContent.data.values).toEqual([10000]);
   });
 
-  it("does not retry or hide denied event access", async () => {
-    const { result, queries } = await callWithApi("get_crash_stats", window, (_, path) =>
-      path.endsWith("/issues") ? Response.json({}, { status: 403 }) : Response.json(dayStats));
-    expect(queries).toHaveLength(2);
+  it("does not retry or hide denied feedback access", async () => {
+    const { result, queries } = await callWithApi("get_issue_stats", { ...window, type: "feedback" },
+      () => Response.json({}, { status: 403 }));
+    expect(queries).toHaveLength(1);
     expect(result.structuredContent.error.code).toBe("permission_denied");
   });
 
@@ -375,8 +437,8 @@ describe("Claude remote connector conformance", () => {
   });
 
   it("refuses incomplete event pages instead of returning a partial total", async () => {
-    const { result } = await callWithApi("get_crash_stats", window, (_, path) =>
-      Response.json(path.endsWith("/issues") ? { ...events, item_count: 5 } : dayStats));
+    const { result } = await callWithApi("get_issue_stats", { ...window, type: "feedback" },
+      () => Response.json({ ...events, item_count: 5, issues: events.issues.map(e => ({ ...e, type: 2 })) }));
     expect(result.isError).toBe(true);
   });
 

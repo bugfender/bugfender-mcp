@@ -19,7 +19,7 @@ const versions = operation("/api/app/{id}/versions");
 const daily = operation("/api/app/{id}/daily-summary");
 
 const appStatsSchema = z.object({
-  total_devices: z.number().optional(),
+  total_devices: z.number().optional().describe("Devices active in the last 30 days."),
   active_devices_yesterday: z.number().optional(),
   active_devices_today: z.number().optional(),
 });
@@ -29,7 +29,7 @@ const appSummarySchema = z.object({
   name: z.string().optional().describe("Application name."),
   platform: z.enum(["ios", "android", "web", "flutter", "unknown"]).optional().describe("Human-readable app platform."),
   team_name: z.string().optional().describe("Name of the team that owns the app."),
-  stats: appStatsSchema.optional().describe("Total and active device counts."),
+  stats: appStatsSchema.optional().describe("Device activity in the last 30 days, yesterday and today."),
 });
 
 const dailySummaryItemSchema = z.object({
@@ -84,14 +84,14 @@ async function versionPage(context: ServerContext, { app_id: id, ...query }: z.i
 export function registerAppTools(server: McpServer, context: ServerContext): void {
   server.registerTool("list_apps", {
     title: "List Bugfender Apps",
-    description: "Lists accessible apps and device counts. Use get_app_summary for daily activity and reliability counts.",
+    description: "Lists accessible apps with 30-day active device counts. Use get_app_summary for daily activity and reliability counts.",
     inputSchema: z.strictObject(list.fields),
     outputSchema: toolEnvelopeWithDataSchema(z.array(appSummarySchema)),
     annotations: readOnlyToolAnnotations,
     _meta: readOnlyOAuthMetadata,
   }, query =>
     handleTool(context, async () => ok(normalizeApps(await context.client.getJson(list.route, {}, query)), undefined, [{
-      code: "daily_summary", message: "Use get_app_summary for daily log, crash, issue and feedback counts.",
+      code: "daily_summary", message: "total_devices counts devices active in the last 30 days. Use count_devices for all recorded devices and get_app_summary for daily metrics.",
     }])),
   );
 
@@ -140,10 +140,11 @@ export function registerAppTools(server: McpServer, context: ServerContext): voi
     "get_app_summary",
     {
       title: "Get Daily App Summary",
-      description: "Returns daily activity and reliability summary metrics for one Bugfender app.",
+      description: "Returns the app's daily summary in UTC. Counts can differ from issue groups selected by last update.",
       inputSchema: z.strictObject({
         app_id: daily.fields.app_id,
-        date_range_start: daily.fields.date.describe("Day to summarize as YYYY-MM-DD or ISO 8601; defaults to yesterday."),
+        date_range_start: z.union([z.iso.date(), z.iso.datetime({ offset: true })]).optional()
+          .describe("UTC day to summarize as YYYY-MM-DD or an ISO 8601 timestamp. Defaults to yesterday."),
       }),
       outputSchema: toolEnvelopeWithDataSchema(dailyAppSummarySchema),
       annotations: readOnlyToolAnnotations,
@@ -151,7 +152,8 @@ export function registerAppTools(server: McpServer, context: ServerContext): voi
     },
     ({ app_id, date_range_start }) =>
       handleTool(context, async () => {
-        const date = (date_range_start ?? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()).slice(0, 10);
+        const time = date_range_start === undefined ? Date.now() - 86_400_000 : Date.parse(date_range_start);
+        const date = new Date(time).toISOString().slice(0, 10);
         return ok(normalizeAppSummary(await context.client.getJson(daily.route, { id: app_id }, { date })));
       }),
   );

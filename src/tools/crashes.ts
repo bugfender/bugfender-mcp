@@ -53,7 +53,7 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     "get_crash_stats",
     {
       title: "Get Crash Statistics",
-      description: "Returns aggregate crash statistics for an app, date range, and optional crash filters.",
+      description: "Returns daily crash totals for groups selected by last update. Use whole UTC days for complete totals.",
       inputSchema: z.strictObject({
         app_id: stats.fields.app_id,
         date_range_start: stats.fields.date_range_start,
@@ -76,7 +76,7 @@ export function registerCrashTools(server: McpServer, context: ServerContext): v
     "get_crash_device_stats",
     {
       title: "Get Crash Device Statistics",
-      description: "Returns daily distinct device counts. Use get_crash_details for model and OS breakdowns.",
+      description: "Returns daily distinct device counts for crash groups selected by last update. Use get_crash_details for model and OS breakdowns.",
       inputSchema: z.strictObject({
         app_id: deviceStats.fields.app_id,
         date_range_start: deviceStats.fields.date_range_start,

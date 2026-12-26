@@ -1,4 +1,4 @@
-import { bodyOffset, dailyWarnings, devicePage, issueDetails, issueSummaries, recountEvents } from "../domain/issue-results.js";
+import { bodyOffset, dailyWarnings, devicePage, issueDetails, issueSummaries, feedbackStats } from "../domain/issue-results.js";
 import { searchToken } from "../utils/http.js";
 import { namedIssueEnum, operation } from "../api/operation.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -81,21 +81,18 @@ export async function issueStatistics(context: ServerContext, app_id: string, ar
   const start = Date.parse(query.date_range_start);
   const end = Date.parse(query.date_range_end);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) throw new Error("Invalid issue date range.");
-  const warnings = dailyWarnings(query.date_range_start, query.date_range_end);
-  const feedback = args.type === "feedback";
-  if (feedback && args.hash) throw new Error("Invalid feedback filter: individual feedback has no group hash.");
-
-  const result = feedback ? { dates: [] as string[], values: [] as number[], out_of_retention_period: false }
-    : await context.client.getJson(devices ? deviceStats.route : stats.route, { app_id }, query);
-  if (args.hash && args.version !== undefined) warnings.push(versionWarning);
-  if (!feedback && (args.hash || (!warnings.length && args.version === undefined))) {
-    return ok(result, undefined, warnings.length ? warnings : undefined);
+  if (args.type === "feedback") {
+    if (args.hash) throw new Error("Invalid feedback filter: individual feedback has no group hash.");
+    return feedbackStats(context.client, app_id, devices, start, end, {
+      query: eventSearch(args), version: args.version, issue_status: args.issue_status,
+    });
   }
 
-  const types = feedback ? ["user feedback" as const] : (["issue", "crash"] as const).filter(t => !args.type || t === args.type);
-  return recountEvents(context.client, app_id, result, devices, start, end, types, {
-    query: eventSearch(args), version: args.version, issue_status: args.issue_status,
-  });
+  // Keep the dashboard's daily records intact, including partial days and mixed-version groups.
+  const warnings = dailyWarnings(query.date_range_start, query.date_range_end);
+  if (args.version !== undefined) warnings.push(versionWarning);
+  const result = await context.client.getJson(devices ? deviceStats.route : stats.route, { app_id }, query);
+  return ok(result, undefined, warnings.length ? warnings : undefined);
 }
 
 async function issuePage(context: ServerContext, app_id: string, args: Parameters<typeof listIssuesQuery>[0]) {
@@ -218,7 +215,7 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     "get_issue_stats",
     {
       title: "Get Issue Statistics",
-      description: "Returns aggregate statistics for issue groups matching the supplied filters.",
+      description: "Returns daily issue and crash totals for groups selected by last update. Feedback is reported separately with type=feedback.",
       inputSchema: z.strictObject({
         ...groupFields(stats.fields),
       }),
@@ -234,7 +231,7 @@ export function registerIssueTools(server: McpServer, context: ServerContext): v
     "get_issue_device_stats",
     {
       title: "Get Issue Device Statistics",
-      description: "Returns daily distinct device counts. Use get_issue for model and OS breakdowns.",
+      description: "Returns daily distinct device counts. Issue and crash groups are selected by last update. Use get_issue for model and OS breakdowns.",
       inputSchema: z.strictObject({
         ...groupFields(deviceStats.fields),
       }),

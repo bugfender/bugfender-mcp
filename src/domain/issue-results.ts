@@ -14,7 +14,7 @@ export function dailyWarnings(start?: string, end?: string): Warning[] {
   const partialEnd = end && Date.parse(end) % 86400000 < 86399000;
   return partialStart || partialEnd ? [{
     code: "daily_rollup",
-    message: "Groups and affected devices use daily records selected by last update. A partial day can include earlier events or miss groups updated later. Do not treat these as exact window totals.",
+    message: "Groups and affected devices use daily UTC records selected by last update. A partial day can include earlier events or miss groups updated later. Do not treat these as exact window totals.",
   }] : [];
 }
 
@@ -29,8 +29,15 @@ export const bodyOffset = z.number().int().nonnegative().optional()
 
 export function issueDetails(raw: Details, offset = 0, devices?: Devices, warnings: Warning[] = []) {
   const details = { ...raw, os: breakdown(raw.os), device: breakdown(raw.device), app_version: breakdown(raw.app_version) };
-  const body = raw.body ?? "";
-  const sample = raw.sample_issue_body ?? "";
+  const sampleId = raw.sample_uuid?.trim().toLowerCase();
+  const isPlaceholder = (value: string) => sampleId && value?.trim().toLowerCase() === sampleId;
+  const body = isPlaceholder(raw.body) ? "" : raw.body ?? "";
+  const sample = isPlaceholder(raw.sample_issue_body) ? "" : raw.sample_issue_body ?? "";
+  if (sampleId && !sample) {
+    warnings.push({ code: "sample_unavailable", message: body
+      ? "The sample text is unavailable. The body field contains the group report."
+      : "The API supplied a sample ID without report text." });
+  }
   const length = Math.max(body.length, sample.length);
   const splitsPair = (index: number) => [body, sample].some(text => /[\uDC00-\uDFFF]/.test(text.charAt(index)));
   if (offset > length || splitsPair(offset)) throw new Error("Invalid body_offset. Use pagination.next_body_offset.");
@@ -92,86 +99,49 @@ export async function devicePage(client: BugfenderClient, path: DeviceParams["pa
   throw new Error("Invalid device search range: more than five pages. Narrow the date range or add device filters.");
 }
 
-// The group API selects full-day records by last update. Only boundary days
-// need recounting. The event API does not expose group membership.
-type Stats = ApiResponse<"/api/app/{app_id}/issues-aggregation/stats">;
+// Feedback has no group rollups. Only the feedback tools use the individual entries.
 const day = 86_400_000;
 const dayKey = (time: number) => new Date(time).toISOString().slice(0, 10);
 const maxEventPages = 8;
 
-function eventRanges(start: number, end: number, allDays: boolean): [number, number][] {
-  const first = Math.floor(start / day) * day;
-  const last = Math.floor(end / day) * day;
-  if (allDays || first === last) return [[start, end]];
-  const ranges: [number, number][] = [];
-  if (first !== start) ranges.push([start, first + day - 1]);
-  if (end < last + day - 1000) ranges.push([last, end]);
-  return ranges;
-}
-
-export async function recountEvents(client: BugfenderClient, id: string, result: Stats, devices: boolean,
-  start: number, end: number, types: IssueEventQuery["type"][],
-  filters: Pick<IssueEventQuery, "issue_status" | "query" | "version">) {
-  const feedback = types.includes("user feedback");
-  if (feedback) {
-    if (end - start > 365 * day) throw new Error("Invalid feedback range: request at most one year.");
-    for (let date = Math.floor(start / day) * day; date <= end; date += day) {
-      result.dates.push(dayKey(date));
-      result.values.push(0);
-    }
-  }
-
-  // A group can span versions. Its daily count is not a version-specific count.
-  const allDays = feedback || filters.version !== undefined;
+export async function feedbackStats(client: BugfenderClient, id: string, devices: boolean,
+  start: number, end: number, filters: Pick<IssueEventQuery, "issue_status" | "query" | "version">) {
+  if (end - start > 365 * day) throw new Error("Invalid feedback range: request at most one year.");
   const buckets = new Map<string, Set<string>>();
-  const exactTotals = new Map<string, number>();
-  if (allDays) for (const date of result.dates) buckets.set(date, new Set());
-  let remainingPages = maxEventPages;
-  for (const [from, to] of eventRanges(start, end, allDays)) {
-    const firstDay = dayKey(from);
-    buckets.set(firstDay, new Set());
-    for (const type of types) {
-      const seen = new Set<string>();
-      for (let page = 1; ; page++) {
-        if (--remainingPages < 0) throw new Error("Invalid range for exact event counts: narrow the dates or add filters.");
-        const events = await client.getIssueEvents(id, {
-          ...filters, type, page, page_size: 100,
-          date_range_start: new Date(from).toISOString(), date_range_end: new Date(to).toISOString(),
-        });
-        if (events.out_of_retention_period) result.out_of_retention_period = true;
-        if (events.page_index !== page && events.issues.length) throw new Error("Invalid issue event page.");
-        // A reliable total for one UTC day needs no further pages. Distinct devices
-        // and multi-day series still require the complete event list.
-        if (page === 1 && !devices && firstDay === dayKey(to) && events.item_count_is_accurate &&
-            events.total_pages > 1 && events.issues.length && events.item_count > events.issues.length &&
-            events.issues.every(e => Date.parse(e.created_at) >= from && Date.parse(e.created_at) <= to)) {
-          exactTotals.set(firstDay, (exactTotals.get(firstDay) ?? 0) + events.item_count);
-          break;
-        }
-        for (const event of events.issues) {
-          const time = Date.parse(event.created_at);
-          if (!Number.isFinite(time)) throw new Error("Invalid issue event time.");
-          seen.add(event.id);
-          if (time < from || time > to) continue;
-          const key = devices ? event.device_id : event.id;
-          if (!key) throw new Error("Invalid device count: some events have no device ID.");
-          const date = dayKey(time);
-          if (!buckets.has(date)) buckets.set(date, new Set());
-          buckets.get(date)!.add(key);
-        }
-        if (events.total_pages <= page) {
-          if (!events.item_count_is_accurate || seen.size !== events.item_count) {
-            throw new Error("Invalid event count: incomplete pages. Narrow the date range.");
-          }
-          break;
-        }
+  for (let date = Math.floor(start / day) * day; date <= end; date += day) {
+    buckets.set(dayKey(date), new Set());
+  }
+  const dates = [...buckets.keys()];
+  const seen = new Set<string>();
+  let out_of_retention_period = false;
+  for (let page = 1; page <= maxEventPages; page++) {
+    const events = await client.getIssueEvents(id, {
+      ...filters, type: "user feedback", page, page_size: 100,
+      date_range_start: new Date(start).toISOString(), date_range_end: new Date(end).toISOString(),
+    });
+    if (events.out_of_retention_period) out_of_retention_period = true;
+    if (events.page_index !== page && events.issues.length) throw new Error("Invalid issue event page.");
+    // A reliable single-day total needs no further pages. Distinct devices and multi-day series do.
+    if (page === 1 && !devices && dates.length === 1 && events.item_count_is_accurate &&
+        events.total_pages > 1 && events.issues.length && events.item_count > events.issues.length &&
+        events.issues.every(e => Date.parse(e.created_at) >= start && Date.parse(e.created_at) <= end)) {
+      return ok({ dates, values: [events.item_count], out_of_retention_period });
+    }
+    for (const event of events.issues) {
+      const time = Date.parse(event.created_at);
+      if (!Number.isFinite(time)) throw new Error("Invalid issue event time.");
+      seen.add(event.id);
+      if (time < start || time > end) continue;
+      const key = devices ? event.device_id : event.id;
+      if (!key) throw new Error("Invalid device count: some events have no device ID.");
+      buckets.get(dayKey(time))!.add(key);
+    }
+    if (events.total_pages <= page) {
+      if (!events.item_count_is_accurate || seen.size !== events.item_count) {
+        throw new Error("Invalid event count: incomplete pages. Narrow the date range.");
       }
+      return ok({ dates, values: [...buckets.values()].map(bucket => bucket.size), out_of_retention_period });
     }
   }
-  for (const [date, events] of buckets) {
-    const index = result.dates.indexOf(date);
-    if (index < 0) throw new Error("Invalid issue statistics date returned by API.");
-    result.values[index] = events.size + (exactTotals.get(date) ?? 0);
-  }
-  return ok(result);
+  throw new Error("Invalid range for exact feedback counts: narrow the dates or add filters.");
 }
