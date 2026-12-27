@@ -21,7 +21,8 @@ pnpm build
 pnpm start
 ```
 
-Do not use `npx @bugfender/mcp` or `npx -p @bugfender/mcp bugfender-mcp` from inside this checkout. npm can resolve the current package and fail to expose the published bin shim, which surfaces as `bugfender-mcp: not found`.
+Avoid launching the server with `npx` inside this checkout. It can resolve the
+local package and fail to find its executable.
 
 Set credentials in your shell or client config:
 

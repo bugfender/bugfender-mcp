@@ -62,7 +62,14 @@ privacy and retention terms. See Bugfender's
 
 ## Deprecated: local stdio package
 
-Existing installations and clients without remote OAuth can continue to run:
+> [!WARNING]
+> The official npm package is `@bugfender/mcp`. Do not install or run `mcp`,
+> `bugfender-mcp`, `mcp-bugfender`, or `bugfender-mcp-http` as unscoped npm
+> packages. These names can resolve to third-party code that could read your
+> Bugfender credentials.
+
+For existing installations and clients without remote OAuth, run the published
+package outside this repository.
 
 ```bash
 npx -y @bugfender/mcp
@@ -73,14 +80,20 @@ or public plugin instead.
 
 After adding or updating the MCP server in your IDE or agent, restart that client so it reloads the new MCP configuration cleanly.
 
-If you are running from inside this repository checkout, do not use `npx @bugfender/mcp` or `npx -p @bugfender/mcp bugfender-mcp`. npm can resolve the current package instead of the published tarball and fail with `bugfender-mcp: not found`.
+### Run from a repository checkout
 
-For local development, build and run the generated entrypoint directly:
+Inside this checkout, `npx` can resolve the local package and fail to find its
+executable. Run these commands from the repository root to start the local
+stdio server.
 
 ```bash
+pnpm install
 pnpm build
 pnpm start
 ```
+
+To launch the local build from an MCP client, use `node` with the absolute path
+to `dist/index.js` as its argument.
 
 ## Local stdio configuration
 
