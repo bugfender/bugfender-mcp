@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BugfenderClient } from "../client.js";
 import {
   createHostedHttpServer,
   type HostedHttpOptions,
@@ -56,6 +57,7 @@ function options(): HostedHttpOptions {
 }
 
 async function start(): Promise<string> {
+  vi.spyOn(BugfenderClient.prototype, "validateHostedToken").mockResolvedValue(true);
   const hosted = createHostedHttpServer(options());
   servers.push(hosted);
   await new Promise<void>((resolve, reject) => {
@@ -99,6 +101,7 @@ async function callWithApi(name: string, args: Record<string, unknown>, respond:
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.allSettled(servers.splice(0).map((server) => server.shutdown()));
 });
 

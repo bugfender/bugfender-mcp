@@ -11,11 +11,8 @@ export type BugfenderServer = {
   server: McpServer;
 };
 
-export function createBugfenderServer(config: RuntimeConfig): BugfenderServer {
-  const context: ServerContext = {
-    client: new BugfenderClient(config),
-    config,
-  };
+export function createBugfenderServer(config: RuntimeConfig, client = new BugfenderClient(config)): BugfenderServer {
+  const context: ServerContext = { client, config };
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,

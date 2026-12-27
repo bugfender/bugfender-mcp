@@ -21,6 +21,8 @@ const statusRoute = "/api/app/{app_id}/issues-aggregation/{hash}";
 type StatusUpdate = paths[typeof statusRoute]["put"];
 const refreshRoute = "/api/mcp/refresh";
 type Refresh = paths[typeof refreshRoute]["post"];
+const validateRoute = "/api/mcp/validate";
+type Validate = paths[typeof validateRoute]["post"];
 
 // The JSON issue list uses the same filters as the export. Until it appears in the
 // MCP snapshot, keep this one compatibility read scoped to the app and validate its shape.
@@ -68,6 +70,31 @@ export class BugfenderClient {
 
   get hasToken(): boolean {
     return Boolean(this.apiToken || this.refreshToken);
+  }
+
+  // Only an explicit 204 authorizes dispatch. Never follow redirects, refresh, or retry.
+  async validateHostedToken(resource: string, signal: AbortSignal): Promise<boolean> {
+    const payload = { resource } satisfies Validate["requestBody"]["content"]["application/json"];
+    const body = JSON.stringify(payload);
+    const startedAt = performance.now();
+    let response: Response;
+    try {
+      response = await fetch(this.apiUrl + apiPath(validateRoute, {}), {
+        method: "POST",
+        headers: this.buildHeaders({ body }),
+        body,
+        signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      this.config.observability?.recordApiResponse("network_error", performance.now() - startedAt);
+      throw error;
+    }
+    this.config.observability?.recordApiResponse(response.status, performance.now() - startedAt);
+    await response.body?.cancel();
+    if (response.status === 401) return false;
+    if (response.status !== 204) throw new BugfenderApiError("Token validation unavailable", response.status, null);
+    return true;
   }
 
   // A spread query must not bypass excess-key checking: the API rejects unknown parameters.
