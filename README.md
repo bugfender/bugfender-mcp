@@ -179,9 +179,11 @@ It exposes:
 - `GET /healthz`: liveness check
 - `GET /readyz`: readiness check
 
-TLS is terminated by the production ingress. Every `/mcp` request must include
-`Authorization: Bearer <token>`. The process creates an isolated MCP server and
-Bugfender API client for that request; the token is neither shared nor persisted.
+TLS is terminated by the production ingress. Send the hosted OAuth access token
+in `Authorization: Bearer <token>` on every `POST /mcp` request.
+Before handling any MCP method, including
+`initialize` and `tools/list`, the server validates the token and its audience
+with the Bugfender API.
 
 Hosted configuration:
 

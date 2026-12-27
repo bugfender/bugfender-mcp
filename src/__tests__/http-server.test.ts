@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { request } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostedHttpServer,
   createHostedRuntimeConfig,
@@ -10,6 +10,19 @@ import {
 } from "../http-server.js";
 
 const servers: HostedHttpServer[] = [];
+const validate = vi.fn<(init: RequestInit) => Response | Promise<Response>>();
+const api = vi.fn<(url: URL, init: RequestInit) => Response | Promise<Response>>();
+
+beforeEach(() => {
+  validate.mockReset().mockImplementation(() => new Response(null, { status: 204 }));
+  api.mockReset().mockImplementation(() => { throw new Error("Unexpected Bugfender API call"); });
+  const realFetch = globalThis.fetch.bind(globalThis);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== "https://api.test") return realFetch(input, init);
+    return url.pathname === "/mcp/validate" ? validate(init) : api(url, init);
+  });
+});
 
 function options(overrides: Partial<HostedHttpOptions> = {}): HostedHttpOptions {
   return {
@@ -41,6 +54,18 @@ async function start(overrides: Partial<HostedHttpOptions> = {}): Promise<string
   return `http://127.0.0.1:${address.port}`;
 }
 
+function postMcp(baseUrl: string, method: string, params: object = {}) {
+  return fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json, text/event-stream",
+      Authorization: "Bearer presented-token",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.allSettled(servers.splice(0).map((hosted) => hosted.shutdown()));
@@ -57,6 +82,7 @@ describe("hosted HTTP server", () => {
     expect(await health.json()).toEqual({ status: "ok" });
     expect(readiness.status).toBe(200);
     expect(await readiness.json()).toEqual({ status: "ready" });
+    expect(validate).not.toHaveBeenCalled();
 
     const metrics = await fetch(`${baseUrl}/metrics`);
     expect(metrics.status).toBe(200);
@@ -108,6 +134,7 @@ describe("hosted HTTP server", () => {
     );
     const metrics = await fetch(`${baseUrl}/metrics`).then((result) => result.text());
     expect(metrics).toContain('bugfender_mcp_auth_failures_total{stage="bearer",reason="missing_token"} 1');
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it("publishes OAuth protected-resource metadata at the path-qualified URL and compatibility alias", async () => {
@@ -131,6 +158,7 @@ describe("hosted HTTP server", () => {
     const compatibilityResponse = await fetch(`${baseUrl}/.well-known/oauth-protected-resource`);
     expect(compatibilityResponse.status).toBe(200);
     expect(await compatibilityResponse.json()).toEqual(metadata);
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it("rejects malformed authorization with an invalid-token challenge", async () => {
@@ -148,6 +176,97 @@ describe("hosted HTTP server", () => {
     expect(response.headers.get("www-authenticate")).toBe(
       'Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp", scope="mcp:read mcp:issues:write", error="invalid_token"',
     );
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous bearer headers before contacting the backend", async () => {
+    const baseUrl = await start();
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { Authorization: ["Bearer first", "Bearer second"], "Content-Type": "application/json" },
+      }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      req.once("error", reject);
+      req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    });
+    expect(status).toBe(401);
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["initialize", {}],
+    ["ping", {}],
+    ["tools/list", {}],
+    ["tools/call", { name: "who_am_i", arguments: {} }],
+    ["tools/call", { name: "update_issue_status", arguments: {} }],
+    ["resources/list", {}],
+    ["resources/templates/list", {}],
+    ["resources/read", { uri: "bugfender://app/demo/logs" }],
+  ] as const)("rejects an invalid bearer before dispatching %s %j", async (method, params) => {
+    validate.mockReturnValue(Response.json({ detail: "private rejection reason" }, { status: 401 }));
+    const baseUrl = await start();
+    const response = await postMcp(baseUrl, method, params);
+    expect(response.status).toBe(401);
+    const challenge = response.headers.get("WWW-Authenticate");
+    expect(challenge).toContain('error="invalid_token"');
+    expect(challenge).toContain('resource_metadata="https://mcp.test/.well-known/oauth-protected-resource/mcp"');
+    const body = await response.json();
+    expect(body.error.data._meta["mcp/www_authenticate"]).toBe(challenge);
+    expect(body.result).toBeUndefined();
+    expect(JSON.stringify(body)).not.toMatch(/private rejection reason|presented-token/);
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(api).not.toHaveBeenCalled();
+    const metrics = await fetch(`${baseUrl}/metrics`).then(r => r.text());
+    expect(metrics).toContain('bugfender_mcp_auth_failures_total{stage="bearer",reason="invalid_token"} 1');
+    expect(metrics).not.toContain("bugfender_mcp_tool_invocations_total{");
+    expect(metrics).not.toContain("bugfender_mcp_client_initializations_total{");
+  });
+
+  it("revalidates the same token on each tool listing and observes revocation", async () => {
+    const baseUrl = await start({ apiUrl: "https://api.test/" });
+    const first = await postMcp(baseUrl, "tools/list");
+    expect(first.status).toBe(200);
+    expect((await first.json()).result.tools.length).toBeGreaterThan(0);
+    validate.mockReturnValue(new Response(null, { status: 401 }));
+    const second = await postMcp(baseUrl, "tools/list");
+    expect(second.status).toBe(401);
+    expect(validate).toHaveBeenCalledTimes(2);
+    for (const [init] of validate.mock.calls) {
+      expect(init.method).toBe("POST");
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer presented-token");
+      expect(init.body).toBe(JSON.stringify({ resource: "https://mcp.test/mcp" }));
+      expect(init.redirect).toBe("error");
+    }
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 302, 404, 429, 500, "network error"])(
+    "fails closed without challenging the client when validation returns %s", async status => {
+      if (typeof status === "string") validate.mockRejectedValue(new Error("private network error"));
+      else validate.mockReturnValue(new Response("private response", { status }));
+      const baseUrl = await start();
+      const response = await postMcp(baseUrl, "tools/call", { name: "who_am_i", arguments: {} });
+      expect(response.status).toBe(503);
+      expect(response.headers.has("WWW-Authenticate")).toBe(false);
+      expect(await response.text()).not.toMatch(/private|presented-token|mcp\/www_authenticate/);
+      expect(validate).toHaveBeenCalledTimes(1);
+      expect(api).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels validation at the request deadline and never dispatches a late success", async () => {
+    let finish!: (response: Response) => void;
+    validate.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const baseUrl = await start({ requestTimeoutMs: 50 });
+    const response = await postMcp(baseUrl, "tools/call", { name: "who_am_i", arguments: {} });
+    expect(response.status).toBe(504);
+    expect(validate.mock.calls[0][0].signal?.aborted).toBe(true);
+    finish(new Response(null, { status: 204 }));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(api).not.toHaveBeenCalled();
   });
 
   it("handles MCP initialize over stateless Streamable HTTP", async () => {
@@ -246,22 +365,8 @@ describe("hosted HTTP server", () => {
     }
   });
 
-  it("returns an MCP OAuth challenge when the API rejects a hosted token", async () => {
-    const realFetch = globalThis.fetch.bind(globalThis);
-    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      if (url.startsWith("https://api.test")) {
-        return Promise.resolve(new Response(
-          JSON.stringify({ message: "internal authentication detail" }),
-          { status: 401, headers: { "Content-Type": "application/json" } },
-        ));
-      }
-      return realFetch(input, init);
-    });
+  it("returns an MCP OAuth challenge if the token expires after validation", async () => {
+    api.mockReturnValue(Response.json({ message: "internal authentication detail" }, { status: 401 }));
     const baseUrl = await start();
     const response = await fetch(`${baseUrl}/mcp`, {
       method: "POST",
@@ -290,24 +395,15 @@ describe("hosted HTTP server", () => {
   });
 
   it.each(["body", "header"])("requests write scope when the API reports insufficient scope via %s", async source => {
-    const realFetch = globalThis.fetch.bind(globalThis);
-    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      if (url.startsWith("https://api.test")) {
-        expect(init?.headers).toEqual(expect.any(Headers));
-        expect((init?.headers as Headers).get("Authorization")).toBe("Bearer read-only-token");
-        const headers = new Headers();
-        if (source === "header") headers.set("WWW-Authenticate", 'Bearer error="insufficient_scope"');
-        return Promise.resolve(Response.json({
-          message: source === "body" ? "The OAuth token does not grant access to this MCP operation" : undefined,
-          detail: "private authorization detail",
-        }, { status: 403, headers }));
-      }
-      return realFetch(input, init);
+    api.mockImplementation((_, init) => {
+      expect(init.headers).toEqual(expect.any(Headers));
+      expect((init.headers as Headers).get("Authorization")).toBe("Bearer read-only-token");
+      const headers = new Headers();
+      if (source === "header") headers.set("WWW-Authenticate", 'Bearer error="insufficient_scope"');
+      return Response.json({
+        message: source === "body" ? "The OAuth token does not grant access to this MCP operation" : undefined,
+        detail: "private authorization detail",
+      }, { status: 403, headers });
     });
     const baseUrl = await start();
     const response = await fetch(`${baseUrl}/mcp`, {
@@ -357,6 +453,7 @@ describe("hosted HTTP server", () => {
     });
 
     expect(response.status).toBe(413);
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it("rejects MCP responses larger than the configured limit", async () => {
@@ -417,11 +514,8 @@ describe("hosted HTTP server", () => {
   });
 
   it.each([404, 403])("handles app discovery status %i in list_teams", async status => {
-    const realFetch = globalThis.fetch.bind(globalThis);
     const paths: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin !== "https://api.test") return realFetch(input, init);
+    api.mockImplementation(url => {
       paths.push(url.pathname);
       if (url.pathname === "/me") return Response.json({ teams: [{ id: 7, name: "Demo" }] });
       if (url.pathname === "/apps") return Response.json({}, { status });
@@ -440,17 +534,8 @@ describe("hosted HTTP server", () => {
   });
 
   it("keeps concurrent users' bearer credentials isolated", async () => {
-    const realFetch = globalThis.fetch.bind(globalThis);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-      if (!url.startsWith("https://api.test")) {
-        return realFetch(input, init);
-      }
-      const headers = new Headers(init?.headers);
+    api.mockImplementation(async (_, init) => {
+      const headers = new Headers(init.headers);
       const authorization = headers.get("Authorization");
       await new Promise((resolve) => setTimeout(resolve, authorization === "Bearer first-user-token" ? 20 : 5));
       const caller = authorization === "Bearer first-user-token" ? "first" : "second";
@@ -498,6 +583,9 @@ describe("hosted HTTP server", () => {
     expect(metrics).not.toContain('tool="unregistered_tool"');
     expect(metrics).toContain('bugfender_mcp_tool_invocations_total{tool="who_am_i"} 2');
     expect(metrics).toContain('bugfender_mcp_api_responses_total{status="200"} 2');
+    expect(metrics).toContain('bugfender_mcp_api_responses_total{status="204"} 3');
+    expect(validate.mock.calls.map(([init]) => new Headers(init.headers).get("Authorization")).sort())
+      .toEqual(["Bearer first-user-token", "Bearer first-user-token", "Bearer second-user-token"]);
   });
 
   it("times out the complete request, including body receipt", async () => {

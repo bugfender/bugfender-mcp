@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
+import { BugfenderClient } from "./client.js";
 import { MAX_HTTP_RESPONSE_BYTES, SERVER_VERSION } from "./constants.js";
 import { createBugfenderServer } from "./server.js";
 import { MCP_SCOPES, oauthChallenge } from "./oauth.js";
@@ -397,7 +398,7 @@ function bearerToken(req: IncomingMessage): string {
     throw new HttpRequestError(401, "Missing bearer token");
   }
   const match = /^Bearer ([^\s,]+)$/i.exec(authorization);
-  if (!match) {
+  if (!match || req.headersDistinct.authorization?.length !== 1) {
     throw new HttpRequestError(401, "Invalid bearer token");
   }
   return match[1];
@@ -674,12 +675,13 @@ export function createHostedHttpServer(options: HostedHttpOptions): HostedHttpSe
 
     activeCount += 1;
     let activeRequest: ActiveRequest | undefined;
-    let timedOut = false;
+    const validation = new AbortController();
+    res.once("close", () => validation.abort());
     let timeout: NodeJS.Timeout;
     const deadline = new Promise<never>((_resolve, reject) => {
       timeout = setTimeout(() => {
-        timedOut = true;
         reject(new RequestTimeoutError());
+        validation.abort();
       }, options.requestTimeoutMs);
       timeout.unref();
     });
@@ -687,13 +689,17 @@ export function createHostedHttpServer(options: HostedHttpOptions): HostedHttpSe
       const operation = (async () => {
         const token = bearerToken(req);
         const parsedBody = await readJsonBody(req, options.maxRequestBytes);
-        recordMcpMessage(metrics, parsedBody);
-        if (timedOut) {
-          throw new RequestTimeoutError();
-        }
-
+        validation.signal.throwIfAborted();
         const config = createHostedRuntimeConfig(token, options.apiUrl, options.resourceUrl, observability);
-        const { server: mcpServer } = createBugfenderServer(config);
+        const client = new BugfenderClient(config);
+        const valid = await client.validateHostedToken(options.resourceUrl, validation.signal).catch(() => {
+          throw new HttpRequestError(503, "Token validation unavailable");
+        });
+        validation.signal.throwIfAborted();
+        if (!valid) throw new HttpRequestError(401, "Invalid bearer token");
+
+        recordMcpMessage(metrics, parsedBody);
+        const { server: mcpServer } = createBugfenderServer(config, client);
         const transport = new WebStandardStreamableHTTPServerTransport({
           enableJsonResponse: true,
           sessionIdGenerator: undefined,
